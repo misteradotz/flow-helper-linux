@@ -25,6 +25,8 @@ function createJob(input) {
     fileName: cleanText(input.fileName, 160),
     done: false,
     doneBy: null,
+    autoStatus: null, // menunggu|berjalan|sukses|perlu-bantuan|gagal
+    resultPath: null,
     createdAt: new Date().toISOString(),
     doneAt: null
   };
@@ -69,6 +71,8 @@ function sanitizeQueue(raw) {
       fileName: cleanText(item.fileName, 160),
       done: item.done === true,
       doneBy: typeof item.doneBy === 'string' ? item.doneBy.slice(0, 80) : null,
+      autoStatus: ['menunggu','berjalan','sukses','perlu-bantuan','gagal'].includes(item.autoStatus) ? item.autoStatus : null,
+      resultPath: typeof item.resultPath === 'string' ? item.resultPath.slice(0, 500) : null,
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
       doneAt: typeof item.doneAt === 'string' ? item.doneAt : null
     });
@@ -96,6 +100,8 @@ function reopenJob(queue, id) {
   job.done = false;
   job.doneBy = null;
   job.doneAt = null;
+  job.autoStatus = null;
+  job.resultPath = null;
   return job;
 }
 

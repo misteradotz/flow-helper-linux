@@ -94,7 +94,7 @@ function render() {
   const opened = state.accounts.filter(a => a.opened).length;
   const q = state.queue || [];
   const pending = q.filter(j => !j.done).length;
-  summaryEl.textContent = state.accounts.length + ' akun • ' + opened + ' terbuka • antrean ' +
+  summaryEl.textContent = state.accounts.length + ' akun • ' + opened + ' tab terbuka • antrean ' +
     pending + ' prompt • sesi tiap akun terpisah';
   document.getElementById('svc-flow').classList.toggle('on', state.service !== 'gemini');
   document.getElementById('svc-gemini').classList.toggle('on', state.service === 'gemini');
@@ -105,6 +105,8 @@ function render() {
     creditRow.textContent = '⛔ Kredit ' + activeAcc.name + ' habis, reset ' + activeAcc.creditResetAt + '. Ganti akun aktif.';
   } else creditRow.style.display = 'none';
   renderQueue();
+  renderTabs();
+  renderAuto();
   document.getElementById('version').textContent = state.version ? 'v' + state.version : '';
   listEl.innerHTML = '';
   for (const account of state.accounts) {
@@ -153,6 +155,8 @@ function renderQueue() {
     el.innerHTML = '<b>' + esc(head) + (job.done ? ' ✓' : (next && job.id === next.id ? ' ← berikutnya' : '')) + '</b>' +
       '<div class="prompt">' + esc(job.prompt) + '</div>' +
       (job.fileName ? '<div class="file">📁 ' + esc(job.fileName) + '</div>' : '') +
+      (job.autoStatus && !job.done ? '<div class="file">🤖 ' + esc(job.autoStatus) + '</div>' : '') +
+      (job.resultPath ? '<div class="file">💾 ' + esc(job.resultPath) + '</div>' : '') +
       (job.done && job.doneBy ? '<div class="file">oleh ' + esc(job.doneBy) + '</div>' : '') +
       '<div class="actions">' +
       (job.done
@@ -175,16 +179,6 @@ function renderQueue() {
   }
 }
 
-document.getElementById('tab-accounts').addEventListener('click', () => {
-  document.body.classList.remove('tab-queue');
-  document.getElementById('tab-accounts').classList.add('on');
-  document.getElementById('tab-queue').classList.remove('on');
-});
-document.getElementById('tab-queue').addEventListener('click', () => {
-  document.body.classList.add('tab-queue');
-  document.getElementById('tab-queue').classList.add('on');
-  document.getElementById('tab-accounts').classList.remove('on');
-});
 document.getElementById('svc-flow').addEventListener('click', async () => {
   state = await window.flowHelper.openService('flow'); render();
 });
@@ -219,10 +213,14 @@ document.getElementById('credit-reset-count').addEventListener('click', async ()
   render();
 });
 
+async function setOverlay(open) {
+  try { await window.flowHelper.setOverlay(open); } catch (_) { /* abaikan */ }
+}
 function openDialog(mode, title, value) {
   dlgMode = mode;
   dlgTitle.textContent = title;
   dlgInput.value = value || '';
+  setOverlay(true);
   dlg.showModal();
   dlgInput.focus();
   dlgInput.select();
@@ -234,10 +232,11 @@ document.getElementById('toggle-sidebar').addEventListener('click', async () => 
 });
 document.getElementById('add').addEventListener('click', () =>
   openDialog({ type: 'add' }, 'Tambah akun Google', 'Akun ' + (state.accounts.length + 1)));
-document.getElementById('dlg-cancel').addEventListener('click', () => dlg.close());
+document.getElementById('dlg-cancel').addEventListener('click', () => { dlg.close(); setOverlay(false); });
 document.getElementById('dlg-ok').addEventListener('click', async () => {
   const name = dlgInput.value.trim();
   dlg.close();
+  setOverlay(false);
   if (!dlgMode) return;
   state = dlgMode.type === 'add'
     ? await window.flowHelper.addAccount(name)
@@ -306,6 +305,7 @@ function openPasswordDialog(mode, fileName) {
     pwdConfirm.style.display = 'none';
     pwdOk.textContent = 'Restore';
   }
+  setOverlay(true);
   pwdDlg.showModal();
   pwdInput.focus();
 }
@@ -315,6 +315,7 @@ function closePasswordDialog() {
   pwdConfirm.value = '';
   pwdMode = null;
   pwdDlg.close();
+  setOverlay(false);
 }
 
 function showPwdError(message) {
@@ -363,6 +364,117 @@ pwdInput.addEventListener('keydown', e => {
 });
 pwdConfirm.addEventListener('keydown', e => {
   if (e.key === 'Enter') pwdOk.click();
+});
+
+
+// Bar tab: satu tab per akun terbuka; × menutup tab saja, akun dan
+// sesi loginnya tetap tersimpan.
+function renderTabs() {
+  const bar = document.getElementById('tabbar');
+  if (!bar) return;
+  bar.innerHTML = '';
+  const tabs = state.tabIds || [];
+  for (const id of tabs) {
+    const account = state.accounts.find(a => a.id === id);
+    if (!account) continue;
+    const el = document.createElement('div');
+    el.className = 'tab' + (id === state.activeId ? ' active' : '');
+    el.title = account.name + (account.opened ? '' : ' (belum dimuat, klik untuk membuka)');
+    el.innerHTML = '<span class="dot" style="background:' + esc(account.color) + '"></span>' +
+      '<span class="tname">' + esc(account.name) + '</span>' +
+      '<button class="tclose" title="Tutup tab (akun & sesi tetap tersimpan)">×</button>';
+    el.addEventListener('click', async e => {
+      if (e.target.closest('.tclose')) {
+        state = await window.flowHelper.closeTab(id);
+      } else {
+        state = await window.flowHelper.activate(id);
+      }
+      render();
+    });
+    bar.appendChild(el);
+  }
+  const addBtn = document.createElement('button');
+  addBtn.id = 'tab-add';
+  addBtn.textContent = '+';
+  addBtn.title = 'Tambah akun Google (tab baru)';
+  addBtn.addEventListener('click', () =>
+    openDialog({ type: 'add' }, 'Tambah akun Google', 'Akun ' + (state.accounts.length + 1)));
+  bar.appendChild(addBtn);
+  document.getElementById('placeholder').style.display =
+    state.activeId ? 'none' : 'flex';
+}
+
+// Panel Antrean Otomatis (modal) + strip status di sidebar.
+function renderAuto() {
+  const auto = state.auto || { phase: 'idle', message: '', log: [] };
+  document.getElementById('auto-folder').textContent =
+    state.outputFolder || 'belum dipilih';
+  document.getElementById('auto-message').textContent = auto.message || '';
+  const logEl = document.getElementById('auto-log');
+  logEl.textContent = (auto.log || []).map(l => l.at + '  ' + l.text).join('\n');
+  logEl.scrollTop = logEl.scrollHeight;
+  const running = auto.phase === 'running';
+  const paused = auto.phase === 'paused';
+  const attention = auto.phase === 'attention';
+  document.getElementById('auto-start').disabled = running || paused || attention;
+  document.getElementById('auto-pause').disabled = !running;
+  document.getElementById('auto-resume').disabled = !paused;
+  document.getElementById('auto-stop').disabled = !(running || paused || attention);
+  const att = document.getElementById('auto-attention');
+  att.classList.toggle('show', attention);
+  if (attention) document.getElementById('auto-attention-text').textContent = auto.message || '';
+  const strip = document.getElementById('auto-strip');
+  const showStrip = running || paused || attention;
+  strip.classList.toggle('show', showStrip);
+  strip.classList.toggle('attention', attention);
+  if (showStrip) {
+    strip.textContent = (attention ? '⚠ Perlu bantuan: ' : '🤖 Antrean Otomatis: ') +
+      (auto.message || '');
+  }
+}
+
+const autoDlg = document.getElementById('auto-dlg');
+function openAuto() { setOverlay(true); if (!autoDlg.open) autoDlg.showModal(); renderAuto(); }
+function closeAuto() { if (autoDlg.open) autoDlg.close(); setOverlay(false); }
+document.getElementById('auto-open').addEventListener('click', openAuto);
+document.getElementById('auto-close').addEventListener('click', closeAuto);
+document.getElementById('auto-view-page').addEventListener('click', closeAuto);
+autoDlg.addEventListener('cancel', () => setOverlay(false));
+document.getElementById('auto-pick-folder').addEventListener('click', async () => {
+  state = await window.flowHelper.autoPickFolder(); render();
+});
+document.getElementById('auto-start').addEventListener('click', async () => {
+  state = await window.flowHelper.autoStart(); render();
+});
+document.getElementById('auto-pause').addEventListener('click', async () => {
+  state = await window.flowHelper.autoPause(); render();
+});
+document.getElementById('auto-resume').addEventListener('click', async () => {
+  state = await window.flowHelper.autoResume(); render();
+});
+document.getElementById('auto-stop').addEventListener('click', async () => {
+  state = await window.flowHelper.autoStop(); render();
+});
+document.getElementById('auto-reset').addEventListener('click', async () => {
+  if (!confirm('Reset Antrean Otomatis? Hitungan sukses per akun mulai dari nol; antrean prompt tidak dihapus.')) return;
+  state = await window.flowHelper.autoReset(); render();
+});
+for (const [id, action] of [['auto-att-resume', 'resume'], ['auto-att-done', 'done'], ['auto-att-skip', 'skip']]) {
+  document.getElementById(id).addEventListener('click', async () => {
+    state = await window.flowHelper.autoAttention(action); render();
+  });
+}
+document.getElementById('rename-active').addEventListener('click', () => {
+  const account = state.accounts.find(a => a.id === state.activeId);
+  if (account) openDialog({ type: 'rename', id: account.id }, 'Ganti nama akun', account.name);
+});
+document.getElementById('remove-active').addEventListener('click', async () => {
+  const account = state.accounts.find(a => a.id === state.activeId);
+  if (!account) return;
+  if (confirm('Hapus "' + account.name + '"? Data login akun ini di perangkat akan ikut dihapus.')) {
+    state = await window.flowHelper.removeAccount(account.id);
+    render();
+  }
 });
 
 window.flowHelper.onState(s => { state = s; render(); });
