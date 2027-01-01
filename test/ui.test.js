@@ -9,6 +9,7 @@ const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const html = read('src/index.html');
 const app = read('src/app.js');
 const main = read('src/main.js');
+const preload = read('src/preload.js');
 
 test('titlebar/ribbon Desktop: gradasi, tab Akun/Sesi/Bantuan, tombol dan caption', () => {
   assert.match(html, /linear-gradient\(90deg, #2b579a, #1f4e79\)/);
@@ -81,4 +82,18 @@ test('dialog tampil penuh di atas: webview disembunyikan, dialog di tengah', () 
   assert.match(app, /async function showDialog\(dlg\) \{\s*await setOverlay\(true\);/);
   // Reset margin global tidak lagi membuat dialog menempel di kiri.
   assert.match(html, /dialog \{[^}]*margin: auto;/);
+});
+
+test('preload sandbox: hanya require electron, window.flowHelper terbentuk', () => {
+  // Jendela utama sandbox: true; preload sandboxed yang require modul
+  // lokal gagal total sehingga semua tombol tidak bisa diklik.
+  assert.match(main, /preload: path\.join\(__dirname, 'preload\.js'\),\s*\n\s*contextIsolation: true, nodeIntegration: false, sandbox: true/);
+  const code = preload.split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
+  const requires = [...code.matchAll(/require\(\s*'([^']+)'\s*\)/g)].map(m => m[1]);
+  assert.deepEqual(requires, ['electron']);
+  assert.match(preload, /contextBridge\.exposeInMainWorld\('flowHelper'/);
+  // Logika pratinjau inline tetap tersedia untuk renderer.
+  for (const fn of ['sortAccounts', 'accountCapacity', 'modeLabel', 'previewQueue', 'formatSize']) {
+    assert.ok(preload.includes(fn + ':'), fn);
+  }
 });
