@@ -2,16 +2,18 @@
 
 Antrean prompt Flow/Gemini dengan banyak akun Google dalam satu aplikasi,
 untuk Chromebook lewat Linux (Crostini). Fitur disamakan dengan Flow Helper Desktop v1.0.15,
-dengan tampilan toolbar lega yang nyaman di Chromebook. Created by [ClayFit](https://facebook.com/clayfit).
+dengan tampilan toolbar ringkas tanpa scroll yang nyaman di Chromebook. Created by [ClayFit](https://facebook.com/clayfit).
 
 ## Fitur
 
-- **Satu toolbar lega** — tambah akun, akun berikutnya, buka
-  Flow/Gemini akun aktif, generate otomatis, Reset / Aktifkan Semua,
-  folder hasil unduhan, backup/restore sesi, cara pakai, dan
-  **Cek update** selalu terlihat (tidak disembunyikan tab menu).
+- **Satu toolbar ringkas tanpa scroll** — label pendek Akun, Berikutnya,
+  Flow/Gemini, Otomatis, Reset, Folder, Backup, Restore, Bantuan, dan
+  **Update** selalu terlihat (nama penuh di tooltip, tidak disembunyikan
+  tab menu). Jendela sempit (≤1080px) tombol jadi ikon saja.
 - **Sidebar akun 280px** — kartu akun urut Pro Flow, Pro Gemini, lalu
-  Free (abjad angka). Tiap kartu: nama, mode • Pro/Free, email,
+  Free (abjad angka). Tiap kartu: nama, mode • Pro/Free, email (terbaca
+  otomatis dari sesi login Flow/Gemini tiap akun, termasuk akun yang
+  tabnya belum dibuka),
   terpakai/batas, centang Kredit habis, centang Pilih antrean, Edit,
   Hapus. Minimize jadi rail avatar 60px dengan tombol ◀/▶ atau
   Ctrl/Cmd+B (satu-satunya shortcut); pilihan tersimpan.
@@ -20,7 +22,8 @@ dengan tampilan toolbar lega yang nyaman di Chromebook. Created by [ClayFit](htt
   Tab terakhir dan tab yang sedang dipakai antrean tidak bisa ditutup.
   Tiap akun punya partition sesi persisten sendiri, jadi login akun
   kedua tidak menendang akun pertama.
-- **Dialog akun** — nama, mode Flow/Gemini, email profil, batas generate
+- **Dialog akun** — nama, mode Flow/Gemini, email profil (boleh kosong,
+  terisi otomatis setelah login), batas generate
   per akun (0 = tanpa batas), Akun Pro, tanggal & jam reset kredit.
   Edit selalu mereset hitungan terpakai ke 0; akun nonaktif punya tombol
   Aktifkan lagi. Hapus hanya menghapus kartu dari daftar.
@@ -49,8 +52,8 @@ dengan tampilan toolbar lega yang nyaman di Chromebook. Created by [ClayFit](htt
   nama bawaan `flow-helper-session-backup-YYYY-MM-DD.mmabak`. Restore
   menerima `.mmabak`/`.mbackup`, akun id sama diperbarui dan webview-nya
   dimuat ulang. File ini seperti kunci akun.
-- **Update cukup klik** — klik **⟳ Cek update** di toolbar kanan;
-  bila ada update, tampil ukurannya dan tombol **Unduh & pasang update**. Terpasang dari folder
+- **Update cukup klik** — klik **⟳ Update** di toolbar kanan;
+  bila ada update, tampil ukurannya dan tombol **Pasang update**. Terpasang dari folder
   di Chromebook: file terbaru branch `main` repo `flow-helper-linux`
   diunduh dan dipasang sendiri, lalu dialog **Update terpasang** →
   Restart sekarang/Nanti. Terpasang sebagai AppImage/.deb: update lewat
@@ -115,8 +118,8 @@ update, installer shortcut, dan toolbar/dialog/bounds webview, dan klik tombol u
 
 Normalnya cukup dari aplikasi:
 
-1. Klik **⟳ Cek update** di toolbar kanan atas.
-2. Bila muncul **Unduh & pasang update**, klik tombol itu dan tunggu
+1. Klik **⟳ Update** di toolbar kanan atas.
+2. Bila muncul **Pasang update**, klik tombol itu dan tunggu
    progress selesai.
 3. Klik **Restart sekarang**. Akun dan sesi login tidak hilang.
 

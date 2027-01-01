@@ -17,19 +17,19 @@
   #titlebar .credit { margin-left:auto; font-size:12px; white-space:nowrap; }
   #titlebar .credit a { color:#fff; text-decoration:none; }
   #titlebar .credit a:hover { text-decoration:underline; }
-  /* Satu toolbar lega: semua fitur terlihat, tidak disembunyikan tab ribbon. */
-  #toolbar { min-height:64px; flex:none; background:#fff; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:8px; padding:9px 12px; overflow-x:auto; overflow-y:hidden; position:relative; z-index:29; }
-  .tool-group { display:flex; align-items:center; gap:7px; flex:none; }
-  .tool-separator { width:1px; align-self:stretch; background:var(--line); flex:none; margin:2px 2px; }
-  .rbtn { min-height:44px; background:var(--soft); color:var(--blue-dark); border:1px solid var(--line); border-radius:9px; padding:8px 12px; font-size:13px; font-weight:600; line-height:1.2; display:inline-flex; align-items:center; justify-content:center; gap:7px; white-space:nowrap; }
-  .rbtn .ico { font-size:16px; line-height:1; }
+  /* Satu toolbar ringkas: label pendek, nama penuh di tooltip, tanpa scroll. */
+  #toolbar { min-height:58px; flex:none; background:#fff; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:6px; padding:8px 10px; overflow:hidden; position:relative; z-index:29; }
+  .tool-group { display:flex; align-items:center; gap:6px; flex:none; }
+  .tool-separator { width:1px; align-self:stretch; background:var(--line); flex:none; margin:2px 1px; }
+  .rbtn { min-height:42px; background:var(--soft); color:var(--blue-dark); border:1px solid var(--line); border-radius:9px; padding:7px 9px; font-size:12.5px; font-weight:600; line-height:1.2; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }
+  .rbtn .ico { font-size:15px; line-height:1; }
   .rbtn:hover { background:#dcebf9; border-color:#7fa8cf; }
   .rbtn:active { transform:translateY(1px); }
   #generate-auto { background:#1e7e34; border-color:#1e7e34; color:#fff; }
   #generate-auto:hover { background:#17652a; }
-  #update-status-wrap { margin-left:auto; display:flex; align-items:center; gap:8px; flex:none; font-size:12.5px; color:#41618f; }
-  #update-status { max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  #install-update { display:none; min-height:44px; background:#f2b705; color:#1f3864; border:0; border-radius:9px; padding:9px 14px; font-size:13px; font-weight:800; white-space:nowrap; }
+  #update-status-wrap { margin-left:auto; display:flex; align-items:center; justify-content:flex-end; gap:8px; flex:1 1 120px; min-width:0; font-size:12px; color:#41618f; }
+  #update-status { max-width:260px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #install-update { display:none; min-height:42px; flex:none; background:#f2b705; color:#1f3864; border:0; border-radius:9px; padding:8px 11px; font-size:12.5px; font-weight:800; white-space:nowrap; }
   #install-update.show { display:block; }
   #main { flex:1; display:flex; min-height:0; position:relative; z-index:1; }
   #sidebar { width:280px; flex:none; background:#dbe9f7; border-right:1px solid var(--line); padding:12px; display:flex; flex-direction:column; overflow:hidden; position:relative; z-index:10; }
@@ -147,6 +147,13 @@
   .scene-row { padding:6px 0; border-top:1px solid #c9daf0; font-size:12px; line-height:1.45; }
   .scene-row b { font-size:12.5px; }
   .scene-row .snippet { color:#41618f; }
+  /* Jendela sempit: tombol jadi ikon saja (nama penuh tetap di tooltip). */
+  @media (max-width:1080px) {
+    .rbtn .lbl { display:none; }
+    .rbtn { width:44px; padding:7px 0; }
+    .rbtn .ico { font-size:18px; }
+    #update-status { max-width:220px; }
+  }
   @media (max-width:900px) {
     #sidebar { width:240px; }
     body.collapsed #sidebar { width:60px; }
@@ -164,26 +171,26 @@
 </header>
 <div id="toolbar" aria-label="Menu utama">
   <div class="tool-group" aria-label="Akun">
-    <button type="button" class="rbtn" id="add"><span class="ico">＋</span>Tambah akun</button>
-    <button type="button" class="rbtn" id="next-account"><span class="ico">⇥</span>Akun berikutnya</button>
-    <button type="button" class="rbtn" id="open-mode"><span class="ico">▶</span><span id="open-mode-label">Buka Flow</span></button>
-    <button type="button" class="rbtn" id="generate-auto"><span class="ico">▶</span>Generate otomatis</button>
-    <button type="button" class="rbtn" id="reset-all" title="Reset / Aktifkan Semua: aktifkan semua akun, bersihkan centang kredit habis, jatah antrean mulai dari nol"><span class="ico">↺</span>Reset / Aktifkan Semua</button>
-    <button type="button" class="rbtn" id="pick-folder"><span class="ico">📁</span>Folder hasil unduhan</button>
+    <button type="button" class="rbtn" id="add" title="Tambah akun" aria-label="Tambah akun"><span class="ico">＋</span><span class="lbl">Akun</span></button>
+    <button type="button" class="rbtn" id="next-account" title="Akun berikutnya" aria-label="Akun berikutnya"><span class="ico">⇥</span><span class="lbl">Berikutnya</span></button>
+    <button type="button" class="rbtn" id="open-mode" title="Buka Flow/Gemini akun aktif" aria-label="Buka Flow/Gemini akun aktif"><span class="ico">↗</span><span class="lbl" id="open-mode-label">Flow</span></button>
+    <button type="button" class="rbtn" id="generate-auto" title="Generate otomatis" aria-label="Generate otomatis"><span class="ico">▶</span><span class="lbl">Otomatis</span></button>
+    <button type="button" class="rbtn" id="reset-all" title="Reset / Aktifkan Semua: aktifkan semua akun, bersihkan centang kredit habis, jatah antrean mulai dari nol" aria-label="Reset / Aktifkan Semua"><span class="ico">↺</span><span class="lbl">Reset</span></button>
+    <button type="button" class="rbtn" id="pick-folder" title="Folder hasil unduhan" aria-label="Folder hasil unduhan"><span class="ico">▤</span><span class="lbl">Folder</span></button>
   </div>
   <div class="tool-separator"></div>
   <div class="tool-group" aria-label="Sesi">
-    <button type="button" class="rbtn" id="backup" title="Sesi login (file seperti kunci akun)"><span class="ico">💾</span>Backup Sesi</button>
-    <button type="button" class="rbtn" id="restore"><span class="ico">↩</span>Restore .mmabak</button>
+    <button type="button" class="rbtn" id="backup" title="Backup Sesi — sesi login (file seperti kunci akun)" aria-label="Backup Sesi"><span class="ico">⤓</span><span class="lbl">Backup</span></button>
+    <button type="button" class="rbtn" id="restore" title="Restore .mmabak" aria-label="Restore .mmabak"><span class="ico">↩</span><span class="lbl">Restore</span></button>
   </div>
   <div class="tool-separator"></div>
   <div class="tool-group" aria-label="Bantuan dan update">
-    <button type="button" class="rbtn" id="help"><span class="ico">?</span>Cara pakai</button>
-    <button type="button" class="rbtn" id="check-update"><span class="ico">⟳</span>Cek update</button>
+    <button type="button" class="rbtn" id="help" title="Cara pakai" aria-label="Cara pakai"><span class="ico">?</span><span class="lbl">Bantuan</span></button>
+    <button type="button" class="rbtn" id="check-update" title="Cek update" aria-label="Cek update"><span class="ico">⟳</span><span class="lbl">Update</span></button>
   </div>
   <div id="update-status-wrap">
     <span id="update-status">Klik Cek update untuk memeriksa versi terbaru.</span>
-    <button type="button" id="install-update">Unduh &amp; pasang update</button>
+    <button type="button" id="install-update" title="Unduh &amp; pasang update" aria-label="Unduh &amp; pasang update">Pasang update</button>
   </div>
 </div>
 <div id="main">
@@ -264,7 +271,7 @@
     <option value="gemini">Gemini</option>
   </select>
   <p class="note">Akun Pro bisa memakai Gemini, akun lain memakai Flow. Pilih mode sesuai akun ini.</p>
-  <label class="field" for="account-email">Email profil (boleh kosong)</label>
+  <label class="field" for="account-email">Email profil (boleh kosong, terbaca otomatis setelah login)</label>
   <input id="account-email" type="text" placeholder="nama@email.com">
   <label class="field" for="account-limit">Batas generate per akun (0 = tanpa batas)</label>
   <input id="account-limit" type="number" min="0" value="0">
@@ -310,16 +317,16 @@
   <button type="button" class="dialog-close" data-close-dialog="help-dlg" aria-label="Tutup">×</button>
   <h2>Cara pakai</h2>
   <ol>
-    <li>Tambah akun lewat tab Akun → ＋ Tambah akun, isi nama, mode Flow/Gemini, email, batas, dan status Pro.</li>
+    <li>Tambah akun lewat tombol ＋ Akun di toolbar, isi nama, mode Flow/Gemini, batas, dan status Pro. Email boleh kosong, terbaca otomatis setelah login.</li>
     <li>Klik kartu akun untuk membuka tabnya, lalu login Google seperti biasa. Tiap akun sesinya terpisah.</li>
     <li>Buat New Project manual di tab akun dan atur mode, model, aspect, dan duration.</li>
     <li>Centang Pilih antrean pada akun yang akan dipakai; akun kredit habis otomatis dilewati.</li>
-    <li>Buka ▶ Generate otomatis, tulis semua prompt dipisah baris --- atau heading Scene 1, Scene 2, dan seterusnya.</li>
+    <li>Buka ▶ Otomatis (Generate otomatis), tulis semua prompt dipisah baris --- atau heading Scene 1, Scene 2, dan seterusnya.</li>
     <li>Atur awalan nama file dan nomor scene awal, lalu pilih folder hasil unduhan.</li>
     <li>Klik ▶ Mulai. Aplikasi menempel prompt, mengklik Generate sekali, menunggu hasil, lalu mengunduhnya ke folder hasil.</li>
     <li>Maks 2 sukses per akun per jalan. Bila unduhan tidak jelas, aplikasi menunggu unduh manual dan tidak asal klik.</li>
     <li>Gunakan Pause untuk menjeda, Stop untuk berhenti aman, dan Reset / Aktifkan Semua untuk mengaktifkan semua akun lagi.</li>
-    <li>Backup sesi berkala lewat tab Sesi → 💾 Backup Sesi. File .mmabak itu seperti kunci akun, simpan baik-baik bersama passwordnya.</li>
+    <li>Backup sesi berkala lewat tombol ⤓ Backup di toolbar. File .mmabak itu seperti kunci akun, simpan baik-baik bersama passwordnya.</li>
   </ol>
   <div class="row"><button type="button" id="help-close" class="primary">Tutup</button></div>
 </dialog>

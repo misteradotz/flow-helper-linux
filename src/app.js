@@ -120,7 +120,9 @@ function render() {
   toggle.setAttribute('aria-label', toggle.title);
   $('version').textContent = state.version ? 'v.' + state.version : '';
   const active = activeAccount();
-  $('open-mode-label').textContent = 'Buka ' + window.flowHelper.modeLabel(active && active.mode);
+  $('open-mode-label').textContent = window.flowHelper.modeLabel(active && active.mode);
+  $('open-mode').title = 'Buka ' + window.flowHelper.modeLabel(active && active.mode) + ' akun aktif';
+  $('open-mode').setAttribute('aria-label', $('open-mode').title);
   $('sidebar-folder').textContent = 'Folder hasil unduhan: ' + (state.outputDir || '');
   renderAccounts();
   renderTabs();

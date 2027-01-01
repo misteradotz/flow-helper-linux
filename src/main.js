@@ -27,6 +27,8 @@ const { persistentDetails } = require('./session-persist');
 const autoLogic = require('./auto');
 const { inspectScript, pasteScript, clickGenerateScript, pressEnterScript,
   clickDownloadScript } = require('./auto-page');
+const { LIST_ACCOUNTS_URLS, parseListAccounts, pickEmailCandidate,
+  applyDetectedEmail, emailScanScript } = require('./email-detect');
 
 let win = null;
 let accounts = [];
@@ -49,6 +51,10 @@ const APP_DIR = path.join(__dirname, '..');
 let pendingRestorePath = null;
 const views = new Map(); // accountId -> WebContentsView, tab lain hidup tersembunyi
 const wiredSessions = new Set();
+const emailDetectInFlight = new Set();
+const emailDetectTimers = new Map();
+const emailDetectLast = new Map();
+const emailDetectAttempts = new Map();
 let auto = autoLogic.createAutoState();
 let autoControl = null;
 let downloadExpectation = null;
@@ -184,6 +190,8 @@ function wireWebContents(wc, account) {
       setStatus('Gagal memuat ' + modeLabel(account.mode) + ' ' + account.name + ': ' + desc);
     }
   });
+  // Halaman Flow/Gemini selesai dimuat: baca email sesi akun ini.
+  wc.on('did-finish-load', () => scheduleEmailDetect(account.id, 1200, true));
 }
 
 // Nama file unduhan manual dari "Nama file berikutnya"; ekstensi asli
@@ -210,6 +218,13 @@ function ensureSession(account) {
     if (removed) return;
     const details = persistentDetails(cookie);
     if (details) ses.cookies.set(details).catch(() => { /* abaikan */ });
+    // Cookie login Google baru masuk (baru selesai login): baca emailnya.
+    const current = accounts.find(a => a.id === account.id);
+    if (current && !current.email &&
+        /google\./.test(String(cookie.domain || '')) &&
+        /^(SID|SAPISID|SSID|HSID|__Secure-1PSID|__Secure-3PSID)$/.test(cookie.name)) {
+      scheduleEmailDetect(account.id, 2500);
+    }
   });
   ses.on('will-download', (_e, item) => {
     if (!validDir(outputDir)) outputDir = defaultOutputDir();
@@ -271,6 +286,90 @@ async function flushSessions() {
   }));
 }
 
+// ---------- Email akun otomatis dari sesi login ----------
+// Jalur utama ListAccounts lewat session partition akun (tab tidak perlu
+// dibuka, jadi akun kedua dst. ikut terbaca). Cadangan: tombol akun
+// Google di halaman Flow/Gemini yang sedang terbuka. Gagal diam-diam:
+// kartu tetap "Email belum terbaca" dan dicoba lagi berkala.
+async function fetchSessionEmail(account) {
+  const ses = session.fromPartition(partitionFor(account));
+  if (typeof ses.fetch !== 'function') return '';
+  for (const url of LIST_ACCOUNTS_URLS) {
+    try {
+      const res = await ses.fetch(url, {
+        credentials: 'include',
+        headers: { accept: 'application/json, text/plain, */*' },
+        signal: typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(8000) : undefined
+      });
+      if (!res.ok) continue;
+      const email = parseListAccounts(await res.text());
+      if (email) return email;
+    } catch (_) { /* coba alamat berikutnya */ }
+  }
+  return '';
+}
+async function scanViewEmail(account) {
+  const view = views.get(account.id);
+  if (!view || view.webContents.isDestroyed()) return '';
+  const url = view.webContents.getURL() || '';
+  if (!/^https:\/\/([^/]+\.)?google\.(com|co\.id)\//.test(url) &&
+      !/^https:\/\/labs\.google\//.test(url)) return '';
+  try {
+    const candidates = await view.webContents.executeJavaScript(emailScanScript(), true);
+    return pickEmailCandidate(candidates);
+  } catch (_) { return ''; }
+}
+async function detectAccountEmail(id) {
+  if (emailDetectInFlight.has(id)) return;
+  const account = accounts.find(a => a.id === id);
+  if (!account) return;
+  emailDetectInFlight.add(id);
+  emailDetectLast.set(id, Date.now());
+  try {
+    let email = await fetchSessionEmail(account);
+    if (!email) email = await scanViewEmail(account);
+    const fresh = accounts.find(a => a.id === id);
+    if (email && fresh && applyDetectedEmail(fresh, email)) {
+      saveAccounts();
+      pushState();
+    }
+    if (email) {
+      emailDetectAttempts.delete(id);
+    } else {
+      // Halaman/sesi mungkin belum siap: coba lagi beberapa kali.
+      const attempts = (emailDetectAttempts.get(id) || 0) + 1;
+      emailDetectAttempts.set(id, attempts);
+      if (attempts < 6) scheduleEmailDetect(id, 5000, false, true);
+    }
+  } finally {
+    emailDetectInFlight.delete(id);
+  }
+}
+function scheduleEmailDetect(id, delay, force, isRetry) {
+  const account = accounts.find(a => a.id === id);
+  if (!account) return;
+  const last = emailDetectLast.get(id) || 0;
+  // Email sudah terbaca: cukup cek ulang sesekali (mis. ganti akun
+  // Google di partition yang sama), jangan tiap klik/navigasi.
+  if (account.email && !isRetry && Date.now() - last < 5 * 60 * 1000) return;
+  if (!isRetry && !force && last && Date.now() - last < 45000) return;
+  if (force && Date.now() - last > 60000) emailDetectAttempts.delete(id);
+  if (emailDetectTimers.has(id)) {
+    if (!force) return;
+    clearTimeout(emailDetectTimers.get(id));
+  }
+  const timer = setTimeout(() => {
+    emailDetectTimers.delete(id);
+    detectAccountEmail(id);
+  }, Math.max(0, delay || 0));
+  if (typeof timer.unref === 'function') timer.unref();
+  emailDetectTimers.set(id, timer);
+}
+function scheduleAllEmailDetect(delay) {
+  for (const account of accounts) scheduleEmailDetect(account.id, delay || 0, true);
+}
+
 function getOrCreateView(account) {
   let view = views.get(account.id);
   if (view) return view;
@@ -301,6 +400,7 @@ function activate(id, reload, focusView) {
   // Startup tidak mencuri fokus dari toolbar aplikasi. Klik akun/tab
   // tetap memfokuskan halaman seperti sebelumnya.
   if (!overlayOpen && focusView !== false) view.webContents.focus();
+  scheduleEmailDetect(id, 800);
   pushState();
   return publicState();
 }
@@ -585,6 +685,7 @@ async function restoreSessions(password) {
   pendingRestorePath = null;
   // Webview akun hasil restore dimuat ulang dari sesi yang baru dipasang.
   activate(entries[0].account.id, true);
+  scheduleAllEmailDetect(2000);
   const truncated = stats.profilesTruncated + stats.sessionsTruncated +
     stats.cookiesTruncated + stats.cookiesDropped;
   const message = 'Restore selesai: ' + entries.length + ' akun masuk (' +
@@ -1051,6 +1152,7 @@ ipcMain.handle('edit-account', (_e, id, input) => {
   if (modeChanged && views.has(id)) {
     views.get(id).webContents.loadURL(accountUrl(account));
   }
+  scheduleEmailDetect(id, 1000, true);
   setStatus('Akun diperbarui: ' + account.name + ' • ' + modeLabel(account.mode) +
     ' • ' + (account.email || 'Email belum terbaca'));
   return publicState();
@@ -1190,11 +1292,18 @@ if (!app.requestSingleInstanceLock()) {
     saveSettings();
     accounts.forEach(ensureSession);
     createWindow();
-    // Reset kredit yang lewat dicek berkala 60 detik.
+    // Email semua akun dibaca dari sesinya masing-masing, termasuk akun
+    // yang tabnya belum dibuka.
+    scheduleAllEmailDetect(1500);
+    // Reset kredit yang lewat dicek berkala 60 detik; email yang belum
+    // terbaca (mis. baru login) ikut dicoba lagi.
     setInterval(() => {
       if (applyCreditResets(accounts) > 0) {
         saveAccounts();
         setStatus('Reset kredit tercapai, akun terkait aktif lagi dan terpakai kembali 0.');
+      }
+      for (const account of accounts) {
+        if (!account.email) scheduleEmailDetect(account.id, 0);
       }
     }, 60000);
     app.on('activate', () => {

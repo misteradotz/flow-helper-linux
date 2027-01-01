@@ -11,7 +11,7 @@ const app = read('src/app.js');
 const main = read('src/main.js');
 const preload = read('src/preload.js');
 
-test('toolbar lega: semua fitur terlihat, update tidak disembunyikan tab', () => {
+test('toolbar ringkas: label pendek, tanpa scroll, update tidak disembunyikan tab', () => {
   assert.match(html, /linear-gradient\(90deg,#2b579a,#1f4e79\)/);
   assert.match(html, /Flow Helper Desktop/);
   assert.match(html, /created by <a href="https:\/\/facebook\.com\/clayfit"/);
@@ -22,9 +22,22 @@ test('toolbar lega: semua fitur terlihat, update tidak disembunyikan tab', () =>
     'Restore .mmabak', 'Cek update', 'Cara pakai', 'Unduh &amp; pasang update']) {
     assert.ok(html.includes(label), label);
   }
-  assert.match(html, /\.rbtn \{ min-height:44px/);
-  assert.match(html, /#toolbar \{ min-height:64px/);
-  assert.match(html, /#update-status \{ max-width:300px/);
+  assert.match(html, /\.rbtn \{ min-height:42px/);
+  assert.match(html, /#toolbar \{ min-height:58px/);
+  assert.match(html, /#update-status \{ max-width:260px/);
+  // Toolbar tidak scroll: label terlihat pendek, nama penuh di tooltip,
+  // status update menyusut, jendela sempit jadi ikon saja.
+  assert.match(html, /#toolbar \{[^}]*overflow:hidden/);
+  assert.ok(!/#toolbar \{[^}]*overflow-x:auto/.test(html));
+  for (const short of ['<span class="lbl">Akun</span>', '<span class="lbl">Berikutnya</span>',
+    '<span class="lbl">Otomatis</span>', '<span class="lbl">Reset</span>',
+    '<span class="lbl">Folder</span>', '<span class="lbl">Backup</span>',
+    '<span class="lbl">Restore</span>', '<span class="lbl">Bantuan</span>',
+    '<span class="lbl">Update</span>', '>Pasang update</button>']) {
+    assert.ok(html.includes(short), short);
+  }
+  assert.match(html, /@media \(max-width:1080px\) \{[\s\S]*?\.rbtn \.lbl \{ display:none; \}/);
+  assert.match(html, /#update-status-wrap \{[^}]*flex:1 1 120px; min-width:0/);
   // Tombol update berada di toolbar yang sama, bukan panel tersembunyi.
   assert.ok(html.indexOf('id="check-update"') < html.indexOf('id="main"'));
   assert.ok(html.indexOf('id="install-update"') < html.indexOf('id="main"'));
