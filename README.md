@@ -6,49 +6,56 @@ dengan Flow Helper Desktop v1.0.15. Created by [ClayFit](https://facebook.com/cl
 
 ## Fitur
 
-- **Tab per akun/profil** — tiap akun yang dibuka jadi satu tab di bar tab
-  (× menutup tab saja; akun dan sesi tetap tersimpan), dengan webview
-  partition Electron persisten sendiri. Login akun kedua tidak menendang
-  akun pertama, tetap login setelah restart/update; folder data dipaku
-  dan cookie sesi dibuat persisten supaya tidak reset.
-- **Ribbon Akun / Sesi / Bantuan** — tambah/nama/hapus akun + Flow/Gemini,
-  backup/restore/kredit, beranda/muat ulang/browser/update.
-- **Panel Antrean Otomatis (modal)** — tombol 🤖 di ribbon. Aplikasi
-  membuka tab tiap akun, menempel prompt, mengklik Generate sekali,
-  menunggu hasil, lalu download otomatis sekali hanya bila tombol hasil
-  jelas (tepat satu yang baru); hasil disimpan ke folder hasil pilihan
-  dengan nama scene. Maks 2 sukses per akun per jalan, jeda 10 detik
-  antar job. Kredit habis terdeteksi → pindah akun; login/captcha/
-  download tidak jelas → berhenti minta bantuan (Pause/Stop/Reset
-  tersedia, log tampil di panel).
-- **Flow / Gemini** — tombol ▶ Flow dan ✦ Gemini membuka halaman itu untuk
-  akun aktif, dengan sesi akun tersebut.
-- **Antrean prompt** (di panel Antrean Otomatis) — judul/episode, scene, prompt, nama file
-  hasil; tambah banyak sekaligus dipisahkan baris `---` (scene angka naik
-  sendiri). Job berikutnya ditandai hijau.
-- **Alur cepat** — Salin prompt → tempel di Flow/Gemini → Generate →
-  download → Tandai selesai. Hitungan generate akun aktif bertambah.
-- **Kredit habis** — tandai akun aktif kreditnya habis + tanggal reset,
-  lalu ganti akun; Reset hitungan menolkan lagi.
-- **Sidebar 270px minimize** — tombol « menciutkan sidebar 270px jadi
-  ikon/avatar saja (72px), » melebarkan lagi; pilihan tersimpan.
-- **Backup / Restore `.mmabak`** — semua akun + cookie sesi ke satu file
-  terenkripsi password (scrypt + AES-256-GCM, skema sama dengan desktop,
-  password minimal 8 karakter, tidak disimpan). Restore memasang cookie ke
-  partition per akun lalu membuka Flow untuk verifikasi. Server Google bisa
-  saja menolak sesi pindahan dan meminta login ulang.
-- **Update seperti Scanly, cukup klik tombol** — terpasang dari folder
-  di Chromebook: aplikasi mengecek commit terbaru branch `main` repo
-  `flow-helper-linux` saat dibuka (perubahan kode terdeteksi walau
-  nomor versi sama, tanpa menunggu rilis). Muncul banner, klik
-  **Update Sekarang**: file terbaru diunduh langsung dari GitHub dengan
-  progress bar, dipasang sendiri termasuk menyegarkan ikon/shortcut,
-  lalu klik **Restart Sekarang**. Tanpa `git pull` / `install.sh`
-  manual. Akun, sesi, dan antrean tetap aman. Terpasang sebagai paket
-  AppImage/.deb: update lewat GitHub Releases seperti sebelumnya.
-- Tambah / ganti nama / hapus akun (hapus ikut menghapus data login akun
-  itu dari perangkat). Tidak menyimpan password; nama akun, antrean, dan
-  pengaturan tersimpan lokal di folder data aplikasi.
+- **Titlebar + ribbon Akun / Sesi / Bantuan** — tambah akun, akun
+  berikutnya, buka Flow/Gemini akun aktif, generate otomatis,
+  Reset / Aktifkan Semua, folder hasil unduhan; backup/restore sesi;
+  cek update dan cara pakai.
+- **Sidebar akun 270px** — kartu akun urut Pro Flow, Pro Gemini, lalu
+  Free (abjad angka). Tiap kartu: nama, mode • Pro/Free, email,
+  terpakai/batas, centang Kredit habis, centang Pilih antrean, Edit,
+  Hapus. Minimize jadi rail avatar 56px dengan tombol ◀/▶ atau
+  Ctrl/Cmd+B (satu-satunya shortcut); pilihan tersimpan.
+- **Tab per akun** — urutan tab dipulihkan, webview tab lain tetap hidup
+  tersembunyi, × menutup tab saja (profil dan sesi tetap tersimpan).
+  Tab terakhir dan tab yang sedang dipakai antrean tidak bisa ditutup.
+  Tiap akun punya partition sesi persisten sendiri, jadi login akun
+  kedua tidak menendang akun pertama.
+- **Dialog akun** — nama, mode Flow/Gemini, email profil, batas generate
+  per akun (0 = tanpa batas), Akun Pro, tanggal & jam reset kredit.
+  Edit selalu mereset hitungan terpakai ke 0; akun nonaktif punya tombol
+  Aktifkan lagi. Hapus hanya menghapus kartu dari daftar.
+- **Panel Antrean Otomatis** — semua prompt dalam satu textarea, dipisah
+  baris `---` atau heading `Scene 1` / `Scene 2:` / `## Scene 3`;
+  awalan nama file `scene-`, nomor scene awal, akun yang dipakai,
+  folder hasil, pratinjau prompt/akun siap/kapasitas, progres dan daftar
+  scene. Buat New Project manual dulu di tab tiap akun. Maks 2 sukses
+  per akun, jeda 10 detik hanya bila scene berikutnya memakai akun yang
+  sama, scene lanjut setelah hasil tersimpan.
+- **Otomatisasi aman** — periksa halaman siap maks 10 detik; login,
+  captcha, kredit habis, atau prompt tidak terbaca berhenti dengan
+  alasan persis. Kotak prompt/tombol Generate dinilai skor dengan
+  blacklist dan ambang 90, ambigu ditolak, Generate diklik sekali
+  (fallback Enter sekali), terpakai naik setelah Generate terverifikasi.
+  Tunggu hasil maks 10 menit (cek 3 detik); download otomatis sekali
+  hanya bila ada video baru dan tepat satu tombol download jelas,
+  selain itu menunggu unduh manual. Hasil diganti nama `scene-n`
+  (ekstensi asli, maks 120, suffix `-2`/`-3`).
+- **Bar status** — akun aktif, nama file berikutnya (ekstensi otomatis),
+  status unduhan/antrean, progres, ▶ Otomatis, ⏸ Pause/▶ Lanjut,
+  ■ Stop, 📂 Buka folder.
+- **Backup / Restore `.mmabak`** — semua akun (termasuk mode, email,
+  batas, Pro, status antrean) + cookie sesi ke satu file terenkripsi
+  password (scrypt + AES-256-GCM, minimal 8 karakter, tidak disimpan),
+  nama bawaan `flow-helper-session-backup-YYYY-MM-DD.mmabak`. Restore
+  menerima `.mmabak`/`.mbackup`, akun id sama diperbarui dan webview-nya
+  dimuat ulang. File ini seperti kunci akun.
+- **Update cukup klik** — status di ribbon Bantuan; bila ada update,
+  tampil ukurannya dan tombol **Unduh & pasang**. Terpasang dari folder
+  di Chromebook: file terbaru branch `main` repo `flow-helper-linux`
+  diunduh dan dipasang sendiri, lalu dialog **Update terpasang** →
+  Restart sekarang/Nanti. Terpasang sebagai AppImage/.deb: update lewat
+  GitHub Releases. Akun, sesi, dan data tidak hilang. Tanpa notifikasi
+  atau suara OS.
 
 ## Pasang di Chromebook (sekali install, seperti Scanly)
 
@@ -71,20 +78,20 @@ Jalankan manual dari folder sumber juga bisa: `npm install` lalu `npm start`.
 
 ## Cara pakai
 
-1. Buka aplikasi, akun pertama ("Akun 1") langsung tampil membuka Flow.
-   Login Google seperti biasa.
-2. **＋ Tambah** di ribbon Akun untuk akun berikutnya; klik akun/tab
+1. Buka aplikasi, **Akun 1** (Flow) langsung tampil. Login Google.
+2. Tab **Akun → ＋ Tambah akun** untuk akun berikutnya; klik kartu/tab
    untuk pindah, × pada tab untuk menutup tabnya saja.
-3. **🤖 Antrean Otomatis**: pilih folder hasil, isi judul/episode, scene,
-   prompt, nama file hasil, lalu **Tambah ke antrean** (banyak prompt
-   pisahkan `---`), kemudian **▶ Mulai**. Pantau log; bila panel meminta
-   bantuan (login/captcha/download tidak jelas), klik **Lihat halaman**,
-   tangani di tab akun itu, buka panel lagi lalu Lanjut/Tandai selesai.
-4. Alur manual tetap bisa: job hijau = berikutnya, klik **Salin prompt**,
-   tempel di Flow/Gemini, Generate, download, klik **Tandai selesai**.
-5. Kredit habis: klik **⛔ Kredit habis**, isi tanggal reset, ganti akun.
-6. **⤓ Backup** menyimpan semua akun + sesi ke `.mmabak`;
-   **⤒ Restore** memulihkannya (akun id sama ditimpa, akun lain aman).
+3. Di tab tiap akun buat **New Project** manual dan atur mode, model,
+   aspect, duration. Centang **Pilih antrean** pada akun yang dipakai.
+4. **▶ Generate otomatis**: tulis semua prompt dipisah `---`, atur
+   awalan nama file, nomor scene awal, dan folder hasil, lalu **▶ Mulai**.
+5. Pantau progres di panel/bar status. Pause menjeda, Stop berhenti
+   aman, tutup panel tidak menghentikan antrean. Bila diminta unduh
+   manual, download hasil yang benar dari tab akun itu.
+6. Kredit habis: centang **Kredit habis** di kartu (atau terdeteksi
+   otomatis). **↺ Reset / Aktifkan Semua** mengaktifkan semua lagi.
+7. Tab **Sesi → 💾 Backup Sesi** berkala; **↩ Restore .mmabak** untuk
+   memulihkan akun + sesi.
 
 ## Build installer Linux (AppImage + deb)
 
@@ -98,8 +105,7 @@ itulah yang dicek auto-update. Lokal: `npm run dist:linux`.
 npm test
 ```
 
-Menguji logika akun/partition, tab, antrean prompt + antrean otomatis
-(maks 2/akun, jeda 10 detik, deteksi kredit/login/captcha, download
-jelas, nama scene), backup/restore `.mmabak` (data dummy), sesi
-persisten, sidebar/layout, update, dan installer shortcut.
-
+Menguji akun/urutan/kapasitas/reset, parser + pratinjau antrean,
+otomatisasi (skor, probe download, nama scene, jeda), tab, layout
+sidebar/panel, backup/restore `.mmabak` (data dummy), sesi persisten,
+update, installer shortcut, dan kesamaan UI Desktop secara statis.

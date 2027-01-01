@@ -1,16 +1,21 @@
 'use strict';
-// Logika Antrean Otomatis Flow Helper (samakan Desktop v1.0.15 Friday),
-// murni tanpa Electron supaya bisa diuji node --test.
-// Aturan tetap: maks 2 sukses per akun per jalan, jeda 10 detik antar
-// job, download otomatis hanya SEKALI dan hanya bila kandidatnya jelas
-// (tepat satu tombol download baru). Bila tidak jelas: berhenti minta
-// bantuan pengguna, jangan asal klik.
+// Logika Antrean Otomatis Flow Helper (Desktop v1.0.15), murni tanpa
+// Electron supaya bisa diuji node --test. Aturan tetap: maks 2 sukses per
+// akun per jalan, jeda 10 detik hanya bila scene berikutnya memakai akun
+// yang sama (pindah akun tanpa jeda), download otomatis hanya SEKALI dan
+// hanya bila probe-nya jelas (video baru + tepat satu tombol download).
+const { accountCapacity } = require('./accounts');
+const { readyAccounts } = require('./queue');
 
 const MAX_SUCCESS_PER_ACCOUNT = 2;
 const DELAY_SECONDS = 10;
 const DELAY_MS = DELAY_SECONDS * 1000;
+const READY_TIMEOUT_MS = 10000; // periksa halaman siap maks 10 detik/scene
+const PRECHECK_MS = 3000; // pracek sebelum scene
 const GENERATE_TIMEOUT_MS = 10 * 60 * 1000; // tunggu hasil maks 10 menit
-const POLL_MS = 3000;
+const POLL_MS = 3000; // cek hasil tiap 3 detik
+const DOWNLOAD_MANUAL_AFTER_MS = 25000; // tidak jelas 25 detik -> unduh manual
+const SCORE_THRESHOLD = 90;
 
 const CREDIT_PATTERNS = [
   /kredit[^.]{0,40}(habis|tidak cukup|kurang)/i,
@@ -42,8 +47,8 @@ const CAPTCHA_PATTERNS = [
   /lalu lintas tidak biasa/i
 ];
 
-// Keadaan halaman dari URL + teks yang terlihat. Urutan penting:
-// captcha/login mengalahkan kredit, karena keduanya butuh tangan pengguna.
+// Keadaan halaman dari URL + teks terlihat. Captcha/login mengalahkan
+// kredit karena keduanya butuh tangan pengguna dan antrean berhenti.
 function detectPageState(input) {
   const url = String((input && input.url) || '');
   const text = String((input && input.text) || '');
@@ -54,66 +59,56 @@ function detectPageState(input) {
   return 'ready';
 }
 
-function pendingJobs(queue) {
-  return (Array.isArray(queue) ? queue : []).filter(j => j && !j.done);
-}
-
-// Rencana jalan: job pending dibagi ke akun berurutan, tiap akun maks
-// (MAX_SUCCESS_PER_ACCOUNT - sukses yang sudah tercatat jalan ini).
-// Akun yang kreditnya tercatat habis (creditResetAt di masa depan)
-// dilewati. Mengembalikan [{accountId, jobIds}] + sisa job tak terencana.
-function planAutoRun(queue, accounts, successByAccount, today) {
-  const jobs = pendingJobs(queue);
-  const success = successByAccount || {};
-  const todayStr = typeof today === 'string' ? today : new Date().toISOString().slice(0, 10);
-  const plan = [];
-  let cursor = 0;
-  for (const account of Array.isArray(accounts) ? accounts : []) {
-    if (cursor >= jobs.length) break;
-    if (account.creditResetAt && account.creditResetAt > todayStr) continue;
-    const already = Number(success[account.id]) || 0;
-    const room = Math.max(0, MAX_SUCCESS_PER_ACCOUNT - already);
-    if (!room) continue;
-    const take = jobs.slice(cursor, cursor + room);
-    cursor += take.length;
-    plan.push({ accountId: account.id, jobIds: take.map(j => j.id) });
+// Kandidat kotak prompt/tombol dari halaman dipilih berdasarkan skor;
+// di bawah ambang 90 atau ambigu (dua kandidat teratas berdekatan)
+// ditolak, tidak asal klik.
+function chooseCandidate(candidates, threshold) {
+  const min = threshold == null ? SCORE_THRESHOLD : threshold;
+  const scored = (Array.isArray(candidates) ? candidates : [])
+    .filter(c => c && !c.blacklisted && Number(c.score) >= min)
+    .sort((a, b) => Number(b.score) - Number(a.score));
+  if (!scored.length) return { ok: false, reason: 'tidak ditemukan', candidate: null };
+  if (scored.length > 1 && Number(scored[0].score) - Number(scored[1].score) < 10) {
+    return { ok: false, reason: 'ambigu', candidate: null };
   }
-  return { plan, unplannedJobIds: jobs.slice(cursor).map(j => j.id) };
+  return { ok: true, reason: '', candidate: scored[0] };
 }
 
-// Nama file hasil dari scene: "Judul - Scene 3.mp4". Nama file yang
-// diisi pengguna menang; ekstensi dipertahankan, bawaan .mp4.
+// Akun berikutnya untuk scene: akun siap pertama menurut urutan sidebar
+// (akun yang sama dipakai sampai jatahnya habis, lalu pindah tanpa jeda).
+function chooseNextAccount(accounts, openTabIds) {
+  return readyAccounts(accounts, openTabIds)[0] || null;
+}
+function delayBeforeScene(lastAccountId, nextAccountId) {
+  return lastAccountId && nextAccountId && lastAccountId === nextAccountId
+    ? DELAY_MS : 0;
+}
+
+// Nama file hasil: awalan + nomor scene + ekstensi asli, karakter
+// terlarang diganti -, maks 120 karakter.
 function sanitizeFilePart(v, max) {
   return String(v == null ? '' : v)
-    .replace(/[\\/:*?\"<>|\u0000-\u001f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\.+|\.+$/g, '')
-    .slice(0, max || 80)
-    .trim();
+    .replace(/[\\/:*?"<>|\u0000-\u001f\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, max || 100)
+    .replace(/-+$/g, '');
 }
-
-function resultFileName(job, ext) {
-  const wanted = sanitizeFilePart(job && job.fileName, 140);
-  if (wanted) {
-    return /\.[a-z0-9]{2,5}$/i.test(wanted) ? wanted : wanted + normalizeExt(ext);
-  }
-  const title = sanitizeFilePart(job && job.title, 60);
-  const scene = sanitizeFilePart(job && job.scene, 30);
-  let base = '';
-  if (title && scene) base = title + ' - Scene ' + scene;
-  else if (scene) base = 'Scene ' + scene;
-  else if (title) base = title;
-  else base = 'hasil-flow';
-  return base + normalizeExt(ext);
-}
-
 function normalizeExt(ext) {
   const e = String(ext || '').trim().toLowerCase().replace(/^\./, '');
   return /^[a-z0-9]{2,5}$/.test(e) ? '.' + e : '.mp4';
 }
-
-// Nama unik di folder hasil: "Scene 1.mp4", "Scene 1 (2).mp4", ...
+function resultFileName(prefix, sceneNumber, ext) {
+  const cleanPrefix = String(prefix == null || prefix === '' ? 'scene-' : prefix)
+    .replace(/[\\/:*?"<>|\u0000-\u001f\s]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 100) || 'scene-';
+  const extension = normalizeExt(ext);
+  const base = (cleanPrefix + Math.max(1, Math.floor(Number(sceneNumber)) || 1))
+    .slice(0, 120 - extension.length).replace(/-+$/g, '');
+  return base + extension;
+}
+// Nama berikutnya bila nama hasil sudah ada: scene-1-2.mp4, scene-1-3.mp4.
 function uniqueFileName(existingNames, fileName) {
   const taken = new Set((existingNames || []).map(n => String(n).toLowerCase()));
   if (!taken.has(String(fileName).toLowerCase())) return fileName;
@@ -121,49 +116,67 @@ function uniqueFileName(existingNames, fileName) {
   const base = dot > 0 ? fileName.slice(0, dot) : fileName;
   const ext = dot > 0 ? fileName.slice(dot) : '';
   for (let i = 2; i < 1000; i++) {
-    const candidate = base + ' (' + i + ')' + ext;
+    const candidate = (base + '-' + i).slice(0, 120 - ext.length) + ext;
     if (!taken.has(candidate.toLowerCase())) return candidate;
   }
-  return base + ' (' + Date.now() + ')' + ext;
+  return (base + '-' + Date.now()).slice(0, 120 - ext.length) + ext;
 }
 
-// Download otomatis hanya bila jelas: tepat satu kandidat BARU yang
-// muncul setelah Generate (dibanding snapshot sebelum Generate).
-function clearDownloadCandidate(beforeKeys, afterCandidates) {
+// Probe download jelas: ada video/media baru DAN tepat satu tombol
+// download baru dibanding snapshot sebelum Generate.
+function clearDownloadCandidate(beforeKeys, afterCandidates, beforeMediaKeys, afterMediaKeys) {
   const before = new Set(beforeKeys || []);
   const fresh = (Array.isArray(afterCandidates) ? afterCandidates : [])
     .filter(c => c && c.key && !before.has(c.key));
-  if (fresh.length === 1) return { clear: true, candidate: fresh[0], freshCount: 1 };
-  return { clear: false, candidate: null, freshCount: fresh.length };
-}
-
-// Keadaan mesin antrean otomatis + transisi yang sah.
-const AUTO_PHASES = ['idle', 'running', 'paused', 'attention', 'stopping', 'done', 'error'];
-function createAutoState() {
+  const beforeMedia = new Set(beforeMediaKeys || []);
+  const freshMedia = (Array.isArray(afterMediaKeys) ? afterMediaKeys : [])
+    .filter(k => k && !beforeMedia.has(k));
+  const clear = fresh.length === 1 && freshMedia.length >= 1;
   return {
-    phase: 'idle',
-    currentJobId: null,
-    currentAccountId: null,
-    stage: null, // membuka|menempel|generate|menunggu|download|jeda
-    successByAccount: {},
-    doneCount: 0,
-    message: 'Antrean otomatis belum jalan.',
-    log: []
+    clear,
+    candidate: clear ? fresh[0] : null,
+    freshCount: fresh.length,
+    freshMediaCount: freshMedia.length
   };
 }
 
-function autoLog(state, text, now) {
-  const stamp = (now instanceof Date ? now : new Date())
-    .toTimeString().slice(0, 8);
-  state.log = (state.log || []).concat([{ at: stamp, text: String(text) }]).slice(-80);
-  state.message = String(text);
-  return state;
+// Keadaan mesin antrean + daftar scene runtime untuk panel/status bar.
+const AUTO_PHASES = ['idle', 'running', 'paused', 'stopped', 'done', 'error'];
+function createAutoState() {
+  return {
+    phase: 'idle',
+    scenes: [], // {number,prompt,status,accountId,accountName,detail,fileName}
+    currentIndex: -1,
+    currentAccountId: null,
+    currentAccountName: '',
+    savedCount: 0,
+    message: 'Antrean otomatis belum jalan.',
+    detail: ''
+  };
+}
+function autoProgressText(state) {
+  const total = state && Array.isArray(state.scenes) ? state.scenes.length : 0;
+  if (!total) return '';
+  const current = Math.min(total, Math.max(1, (state.currentIndex || 0) + 1));
+  const phaseLabel = {
+    running: 'Berjalan', paused: 'Dijeda', stopped: 'Dihentikan',
+    done: 'Selesai', error: 'Berhenti'
+  }[state.phase] || 'Siap';
+  return 'Scene ' + current + '/' + total + ' • ' + phaseLabel +
+    (state.currentAccountName ? ' • ' + state.currentAccountName : '');
+}
+function savedPercent(state) {
+  const total = state && Array.isArray(state.scenes) ? state.scenes.length : 0;
+  if (!total) return 0;
+  return Math.round(((state.savedCount || 0) / total) * 100);
 }
 
 module.exports = {
   MAX_SUCCESS_PER_ACCOUNT, DELAY_SECONDS, DELAY_MS,
-  GENERATE_TIMEOUT_MS, POLL_MS,
-  detectPageState, pendingJobs, planAutoRun,
-  sanitizeFilePart, resultFileName, uniqueFileName,
-  clearDownloadCandidate, AUTO_PHASES, createAutoState, autoLog
+  READY_TIMEOUT_MS, PRECHECK_MS, GENERATE_TIMEOUT_MS, POLL_MS,
+  DOWNLOAD_MANUAL_AFTER_MS, SCORE_THRESHOLD,
+  detectPageState, chooseCandidate, chooseNextAccount, delayBeforeScene,
+  sanitizeFilePart, resultFileName, uniqueFileName, normalizeExt,
+  clearDownloadCandidate, AUTO_PHASES, createAutoState,
+  autoProgressText, savedPercent, accountCapacity
 };

@@ -1,488 +1,562 @@
 'use strict';
-const listEl = document.getElementById('list');
-const summaryEl = document.getElementById('summary');
-const dlg = document.getElementById('dlg');
-const dlgTitle = document.getElementById('dlg-title');
-const dlgInput = document.getElementById('dlg-input');
-let state = { accounts: [], activeId: null };
-let dlgMode = null; // {type:'add'} | {type:'rename', id}
-const statusById = new Map();
+// Renderer Flow Helper Desktop v1.0.15 (Linux): titlebar, ribbon
+// Akun/Sesi/Bantuan, sidebar kartu akun, bar tab, bar status, dialog akun,
+// panel Antrean Otomatis, backup/restore, update, dan cara pakai.
+const $ = id => document.getElementById(id);
+let state = {
+  accounts: [], activeId: null, openTabIds: [], outputDir: '',
+  nextFileName: '', lastDownload: null, sidebarCollapsed: false,
+  version: '', update: null, updateState: { phase: 'idle' },
+  auto: { phase: 'idle', scenes: [], savedCount: 0, message: '', detail: '' },
+  statusText: '', statusProgress: ''
+};
+let accountDlgMode = null; // {type:'add'} | {type:'edit', id, disabled}
+let confirmAction = null;
+let pwdMode = null; // 'backup' | 'restore'
+let pwdDone = false;
+let backupDir = '';
+let shownUpdateKey = '';
 
 function esc(s) {
-  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  return String(s == null ? '' : s).replace(/[&<>"']/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-
-let dismissedUpdate = null; // "Nanti Saja": sembunyikan banner sesi ini
-
-// Interface update seperti Scanly: banner -> klik Update -> progress
-// unduhan -> selesai -> tawaran restart untuk memasang.
-function renderUpdate() {
-  const banner = document.getElementById('update-banner');
-  const u = state.update;
-  const s = state.updateState || { phase: 'idle' };
-  if (!u || dismissedUpdate === u.version + ':' + (u.commit || '') + ':' + s.phase) {
-    banner.classList.remove('show');
-    return;
-  }
-  const title = document.getElementById('update-title');
-  const text = document.getElementById('update-text');
-  const startBtn = document.getElementById('start-update');
-  const restartBtn = document.getElementById('restart-update');
-  const laterBtn = document.getElementById('later-update');
-  const wrap = document.getElementById('update-progress-wrap');
-  const bar = document.getElementById('update-progress');
-  const percentEl = document.getElementById('update-percent');
-  banner.classList.add('show');
-  restartBtn.textContent = state.sidebarCollapsed ? '↻' : '↻ Restart Sekarang';
-  restartBtn.title = 'Restart Sekarang untuk memasang update';
-  laterBtn.textContent = state.sidebarCollapsed ? '✕' : 'Nanti Saja';
-  laterBtn.title = 'Nanti Saja';
-  startBtn.style.display = '';
-  restartBtn.classList.remove('show');
-  laterBtn.classList.remove('show');
-  wrap.classList.remove('show');
-  percentEl.classList.remove('show');
-
-  if (s.phase === 'downloading' || s.phase === 'installing') {
-    title.textContent = s.phase === 'installing'
-      ? 'Memasang update v' + u.version + '…'
-      : 'Mengunduh update v' + u.version + '…';
-    text.textContent = 'Jangan tutup aplikasi dulu. Akun dan sesi login tetap aman.';
-    wrap.classList.add('show');
-    bar.style.width = (s.percent == null ? 0 : s.percent) + '%';
-    percentEl.classList.add('show');
-    percentEl.textContent = s.phase === 'installing'
-      ? 'Memasang…' : (s.percent == null ? 'Mengunduh…' : s.percent + '%');
-    startBtn.disabled = true;
-    startBtn.textContent = state.sidebarCollapsed ? '⬆'
-      : (s.phase === 'installing' ? 'Memasang…' : 'Mengunduh…');
-  } else if (s.phase === 'downloaded') {
-    title.textContent = 'Update v' + u.version + ' siap dipakai';
-    text.textContent = 'Klik Restart Sekarang untuk memakai update. Akun dan sesi login tetap aman, tidak perlu login ulang.' +
-      (s.error ? ' Catatan: ' + s.error : '');
-    wrap.classList.add('show');
-    bar.style.width = '100%';
-    percentEl.classList.add('show');
-    percentEl.textContent = '100% — unduhan selesai';
-    startBtn.style.display = 'none';
-    restartBtn.classList.add('show');
-    laterBtn.classList.add('show');
-  } else if (s.phase === 'error') {
-    title.textContent = 'Update v' + u.version + ' gagal diunduh';
-    text.textContent = (s.error || 'Periksa koneksi internet.') + ' Aplikasi lama tetap bisa dipakai, akun dan sesi tetap aman.';
-    startBtn.disabled = false;
-    startBtn.textContent = state.sidebarCollapsed ? '↻' : '↻ Coba Update Lagi';
-    laterBtn.classList.add('show');
-  } else {
-    title.textContent = 'Update v' + u.version + ' tersedia';
-    text.textContent =
-      'Kamu memakai v' + (state.version || '?') + '. Cukup klik Update, file terbaru diambil langsung dari GitHub dan dipasang sendiri, lalu klik Restart. Tanpa perintah Terminal. Akun dan sesi login tetap aman.' +
-      (u.notes ? ' Perubahan: ' + u.notes : '');
-    startBtn.disabled = false;
-    startBtn.textContent = state.sidebarCollapsed ? '⬆' : '⬆ Update Sekarang';
-    laterBtn.classList.add('show');
-  }
+function activeAccount() {
+  return state.accounts.find(a => a.id === state.activeId) || null;
 }
-
-function renderSidebar() {
-  const collapsed = !!state.sidebarCollapsed;
-  document.body.classList.toggle('collapsed', collapsed);
-  const btn = document.getElementById('toggle-sidebar');
-  btn.textContent = collapsed ? '»' : '«';
-  btn.title = collapsed ? 'Lebarkan sidebar' : 'Ciutkan sidebar jadi ikon saja';
-  btn.setAttribute('aria-label', btn.title);
-  btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+function formatReset(v) {
+  return v ? String(v).replace('T', ' ') : '';
 }
-
-function render() {
-  renderSidebar();
-  renderUpdate();
-  const opened = state.accounts.filter(a => a.opened).length;
-  const q = state.queue || [];
-  const pending = q.filter(j => !j.done).length;
-  summaryEl.textContent = state.accounts.length + ' akun • ' + opened + ' tab terbuka • antrean ' +
-    pending + ' prompt • sesi tiap akun terpisah';
-  document.getElementById('svc-flow').classList.toggle('on', state.service !== 'gemini');
-  document.getElementById('svc-gemini').classList.toggle('on', state.service === 'gemini');
-  const activeAcc = state.accounts.find(a => a.id === state.activeId);
-  const creditRow = document.getElementById('credit-row');
-  if (activeAcc && activeAcc.creditResetAt) {
-    creditRow.style.display = 'block';
-    creditRow.textContent = '⛔ Kredit ' + activeAcc.name + ' habis, reset ' + activeAcc.creditResetAt + '. Ganti akun aktif.';
-  } else creditRow.style.display = 'none';
-  renderQueue();
-  renderTabs();
-  renderAuto();
-  document.getElementById('version').textContent = state.version ? 'v' + state.version : '';
-  listEl.innerHTML = '';
-  for (const account of state.accounts) {
-    const active = account.id === state.activeId;
-    const el = document.createElement('div');
-    el.className = 'account' + (active ? ' active' : '');
-    el.title = account.name + (active ? ' (aktif)' : '') + ' — klik untuk membuka akun ini';
-    const status = (statusById.get(account.id) || (account.opened ? 'Siap' : 'Belum dibuka')) +
-      ' • generate ' + (account.generateCount || 0) +
-      (account.creditResetAt ? ' • kredit habis, reset ' + account.creditResetAt : '');
-    el.innerHTML =
-      '<div class="avatar" style="background:' + esc(account.color) + '">' + esc(account.name.trim().charAt(0).toUpperCase() || 'F') + '</div>' +
-      '<div class="meta"><b>' + esc(account.name) + (active ? ' • AKTIF' : '') + '</b><span>' + esc(status) + '</span></div>' +
-      '<div class="tools">' +
-      '<button data-act="rename" title="Ganti nama">✎</button>' +
-      '<button data-act="remove" title="Hapus akun dan data loginnya">🗑</button>' +
-      '</div>';
-    el.addEventListener('click', async e => {
-      const act = e.target.closest('button')?.dataset.act;
-      if (act === 'rename') { openDialog({ type: 'rename', id: account.id }, 'Ganti nama akun', account.name); return; }
-      if (act === 'remove') {
-        if (confirm('Hapus "' + account.name + '"? Data login akun ini di perangkat akan ikut dihapus.')) {
-          state = await window.flowHelper.removeAccount(account.id);
-          render();
-        }
-        return;
-      }
-      state = await window.flowHelper.activate(account.id);
-      render();
-    });
-    listEl.appendChild(el);
-  }
-}
-
-function renderQueue() {
-  const wrap = document.getElementById('queue-list');
-  if (!wrap) return;
-  const q = state.queue || [];
-  const next = q.find(j => !j.done);
-  wrap.innerHTML = q.length ? '' : '<p id="queue-help">Antrean kosong. Tambah prompt di bawah.</p>';
-  for (const job of q) {
-    const el = document.createElement('div');
-    el.className = 'job' + (job.done ? ' done' : (next && job.id === next.id ? ' next' : ''));
-    const head = [job.title, job.scene ? 'Scene ' + job.scene : ''].filter(Boolean).join(' • ') ||
-      (job.done ? 'Selesai' : 'Prompt');
-    el.innerHTML = '<b>' + esc(head) + (job.done ? ' ✓' : (next && job.id === next.id ? ' ← berikutnya' : '')) + '</b>' +
-      '<div class="prompt">' + esc(job.prompt) + '</div>' +
-      (job.fileName ? '<div class="file">📁 ' + esc(job.fileName) + '</div>' : '') +
-      (job.autoStatus && !job.done ? '<div class="file">🤖 ' + esc(job.autoStatus) + '</div>' : '') +
-      (job.resultPath ? '<div class="file">💾 ' + esc(job.resultPath) + '</div>' : '') +
-      (job.done && job.doneBy ? '<div class="file">oleh ' + esc(job.doneBy) + '</div>' : '') +
-      '<div class="actions">' +
-      (job.done
-        ? '<button data-act="reopen">↩ Buka lagi</button>'
-        : '<button data-act="copy" class="copy">📋 Salin prompt</button>' +
-          '<button data-act="done">✓ Tandai selesai</button>') +
-      '<button data-act="remove">🗑</button></div>';
-    el.addEventListener('click', async e => {
-      const act = e.target.closest('button')?.dataset.act;
-      if (!act) return;
-      if (act === 'copy') {
-        await window.flowHelper.copyPrompt(job.id);
-        e.target.textContent = '✓ Tersalin, tempel di Flow/Gemini';
-        setTimeout(renderQueue, 1600);
-      } else if (act === 'done') { state = await window.flowHelper.markDoneJob(job.id); render(); }
-      else if (act === 'reopen') { state = await window.flowHelper.reopenJob(job.id); render(); }
-      else if (act === 'remove') { state = await window.flowHelper.removeJob(job.id); render(); }
-    });
-    wrap.appendChild(el);
-  }
-}
-
-document.getElementById('svc-flow').addEventListener('click', async () => {
-  state = await window.flowHelper.openService('flow'); render();
-});
-document.getElementById('svc-gemini').addEventListener('click', async () => {
-  state = await window.flowHelper.openService('gemini'); render();
-});
-document.getElementById('add-jobs').addEventListener('click', async () => {
-  const promptEl = document.getElementById('q-prompt');
-  if (!promptEl.value.trim()) { promptEl.focus(); return; }
-  state = await window.flowHelper.addJobs({
-    title: document.getElementById('q-title').value,
-    scene: document.getElementById('q-scene').value,
-    prompt: promptEl.value,
-    fileName: document.getElementById('q-file').value
-  });
-  promptEl.value = '';
-  render();
-});
-document.getElementById('clear-done').addEventListener('click', async () => {
-  state = await window.flowHelper.clearDoneJobs(); render();
-});
-document.getElementById('credit-out').addEventListener('click', async () => {
-  const d = prompt('Tanggal reset kredit akun aktif (YYYY-MM-DD):',
-    new Date(Date.now() + 86400000).toISOString().slice(0, 10));
-  if (d === null) return;
-  state = await window.flowHelper.setCreditReset(d.trim());
-  render();
-});
-document.getElementById('credit-reset-count').addEventListener('click', async () => {
-  if (!confirm('Nolkan hitungan generate dan hapus catatan kredit habis akun aktif?')) return;
-  state = await window.flowHelper.resetGenerateCount();
-  render();
-});
-
 async function setOverlay(open) {
   try { await window.flowHelper.setOverlay(open); } catch (_) { /* abaikan */ }
 }
-function openDialog(mode, title, value) {
-  dlgMode = mode;
-  dlgTitle.textContent = title;
-  dlgInput.value = value || '';
-  setOverlay(true);
-  dlg.showModal();
-  dlgInput.focus();
-  dlgInput.select();
-}
+function showDialog(dlg) { setOverlay(true); if (!dlg.open) dlg.showModal(); }
+function closeDialog(dlg) { if (dlg.open) dlg.close(); setOverlay(false); }
 
-document.getElementById('toggle-sidebar').addEventListener('click', async () => {
-  state = await window.flowHelper.toggleSidebar();
-  render();
-});
-document.getElementById('add').addEventListener('click', () =>
-  openDialog({ type: 'add' }, 'Tambah akun Google', 'Akun ' + (state.accounts.length + 1)));
-document.getElementById('dlg-cancel').addEventListener('click', () => { dlg.close(); setOverlay(false); });
-document.getElementById('dlg-ok').addEventListener('click', async () => {
-  const name = dlgInput.value.trim();
-  dlg.close();
-  setOverlay(false);
-  if (!dlgMode) return;
-  state = dlgMode.type === 'add'
-    ? await window.flowHelper.addAccount(name)
-    : await window.flowHelper.renameAccount(dlgMode.id, name);
-  dlgMode = null;
-  render();
-});
-dlgInput.addEventListener('keydown', e => {
-  if (e.key === 'Enter') document.getElementById('dlg-ok').click();
-});
-document.getElementById('reload').addEventListener('click', () => window.flowHelper.reloadActive());
-document.getElementById('home').addEventListener('click', () => window.flowHelper.homeActive());
-document.getElementById('external').addEventListener('click', () => window.flowHelper.openExternalActive());
-document.getElementById('start-update').addEventListener('click', async () => {
-  dismissedUpdate = null;
-  state = await window.flowHelper.startUpdate();
-  render();
-});
-document.getElementById('restart-update').addEventListener('click', async () => {
-  const btn = document.getElementById('restart-update');
-  btn.disabled = true;
-  btn.textContent = state.sidebarCollapsed ? '↻' : 'Memasang & restart…';
-  state = await window.flowHelper.restartUpdate();
-  render();
-});
-document.getElementById('later-update').addEventListener('click', () => {
-  if (state.update) dismissedUpdate = state.update.version + ':' + (state.update.commit || '') + ':' + ((state.updateState || {}).phase || 'idle');
+function render() {
+  document.body.classList.toggle('collapsed', !!state.sidebarCollapsed);
+  const toggle = $('toggle-sidebar');
+  toggle.textContent = state.sidebarCollapsed ? '▶' : '◀';
+  toggle.title = state.sidebarCollapsed
+    ? 'Tampilkan panel akun (Ctrl+B)' : 'Minimize panel akun (Ctrl+B)';
+  toggle.setAttribute('aria-label', toggle.title);
+  $('version').textContent = state.version ? 'v.' + state.version : '';
+  const active = activeAccount();
+  $('open-mode-label').textContent = 'Buka ' + window.flowHelper.modeLabel(active && active.mode);
+  $('sidebar-folder').textContent = 'Folder hasil unduhan: ' + (state.outputDir || '');
+  renderAccounts();
+  renderTabs();
+  renderStatus();
+  renderQueue();
   renderUpdate();
-});
-document.getElementById('check-update').addEventListener('click', async () => {
-  const status = document.getElementById('update-status');
-  status.textContent = 'Mengecek update…';
-  const result = await window.flowHelper.checkUpdate();
-  if (!result.ok) status.textContent = 'Cek update gagal, periksa koneksi internet.';
-  else if (result.update) status.textContent = 'Update v' + result.update.version + ' tersedia, klik Update Sekarang di atas.';
-  else status.textContent = 'Sudah versi terbaru.';
-});
+}
 
-// Backup/restore .mmabak: password hanya dikirim ke proses utama untuk
-// enkripsi/dekripsi lokal, tidak disimpan, dan kolomnya dikosongkan lagi.
-const pwdDlg = document.getElementById('pwd-dlg');
-const pwdTitle = document.getElementById('pwd-title');
-const pwdText = document.getElementById('pwd-text');
-const pwdError = document.getElementById('pwd-error');
-const pwdInput = document.getElementById('pwd-input');
-const pwdConfirm = document.getElementById('pwd-confirm');
-const pwdOk = document.getElementById('pwd-ok');
-let pwdMode = null; // 'backup' | 'restore'
-
-function openPasswordDialog(mode, fileName) {
-  pwdMode = mode;
-  pwdError.style.display = 'none';
-  pwdInput.value = '';
-  pwdConfirm.value = '';
-  pwdOk.disabled = false;
-  if (mode === 'backup') {
-    pwdTitle.textContent = 'Backup sesi (.mmabak)';
-    pwdText.textContent = 'Semua akun dan sesi login disimpan ke satu file terenkripsi. ' +
-      'Buat password minimal 8 karakter; password ini wajib untuk restore dan tidak disimpan aplikasi.';
-    pwdConfirm.style.display = '';
-    pwdOk.textContent = 'Backup';
-  } else {
-    pwdTitle.textContent = 'Restore sesi (.mmabak)';
-    pwdText.textContent = 'File: ' + (fileName || '') + '. Masukkan password backup-nya. ' +
-      'Akun dengan id sama sesinya akan ditimpa isi backup; akun lain tidak dihapus.';
-    pwdConfirm.style.display = 'none';
-    pwdOk.textContent = 'Restore';
+function renderAccounts() {
+  const list = $('list');
+  list.innerHTML = '';
+  for (const account of window.flowHelper.sortAccounts(state.accounts)) {
+    const isActive = account.id === state.activeId;
+    const el = document.createElement('div');
+    el.className = 'account' + (isActive ? ' active' : '') +
+      (account.disabled ? ' disabled' : '') +
+      (!account.disabled && account.queueExhausted ? ' exhausted' : '');
+    el.title = account.name + ' • ' + window.flowHelper.modeLabel(account.mode) +
+      (account.pro ? ' • Pro' : ' • Free') + ' — klik untuk membuka tab akun ini';
+    const usedText = 'Terpakai ' + (account.used || 0) + ' / ' +
+      (account.limit > 0 ? account.limit : 'tanpa batas');
+    el.innerHTML =
+      '<div class="top"><div class="avatar">' +
+        esc(account.name.trim().charAt(0).toUpperCase() || 'A') + '</div>' +
+      '<div class="meta"><b>' + esc(account.name) + '</b>' +
+      '<span class="mode">' + esc(window.flowHelper.modeLabel(account.mode)) +
+        ' • ' + (account.pro ? 'Pro' : 'Free') + '</span></div></div>' +
+      (account.email
+        ? '<div class="email">' + esc(account.email) + '</div>'
+        : '<div class="email empty">Email belum terbaca</div>') +
+      '<div class="used">' + esc(usedText) + '</div>' +
+      (account.disabled
+        ? '<div class="credit-note">Kredit habis — nonaktif' +
+          (account.creditResetAt ? ' • reset ' + esc(formatReset(account.creditResetAt)) : '') + '</div>'
+        : '') +
+      '<div class="checks">' +
+      '<label><input type="checkbox" data-act="credit"' +
+        (account.disabled ? ' checked' : '') + '> Kredit habis</label>' +
+      '<label class="queue-check"><input type="checkbox" data-act="queue"' +
+        (account.queueSelected ? ' checked' : '') + '> Pilih antrean</label>' +
+      '</div>' +
+      '<div class="card-actions">' +
+      '<button data-act="edit">Edit</button>' +
+      '<button data-act="remove">Hapus</button></div>';
+    el.addEventListener('click', async e => {
+      if (e.target.closest('label, input')) return; // checkbox tidak membuka kartu
+      const target = e.target.closest('[data-act]');
+      const act = target && target.dataset.act;
+      if (act === 'edit') { openAccountDialog(account); return; }
+      if (act === 'remove') { openDeleteConfirm(account); return; }
+      if (act === 'credit' || act === 'queue') return; // ditangani change
+      state = await window.flowHelper.activate(account.id);
+      render();
+    });
+    el.querySelector('[data-act="credit"]').addEventListener('change', async e => {
+      e.stopPropagation();
+      state = await window.flowHelper.setCredit(account.id, e.target.checked);
+      render();
+    });
+    el.querySelector('[data-act="queue"]').addEventListener('change', async e => {
+      e.stopPropagation();
+      state = await window.flowHelper.setQueueSelected(account.id, e.target.checked);
+      render();
+    });
+    list.appendChild(el);
   }
-  setOverlay(true);
-  pwdDlg.showModal();
-  pwdInput.focus();
 }
 
-function closePasswordDialog() {
-  pwdInput.value = '';
-  pwdConfirm.value = '';
-  pwdMode = null;
-  pwdDlg.close();
-  setOverlay(false);
-}
-
-function showPwdError(message) {
-  pwdError.textContent = message;
-  pwdError.style.display = 'block';
-  pwdOk.disabled = false;
-  pwdOk.textContent = pwdMode === 'backup' ? 'Backup' : 'Restore';
-  pwdInput.focus();
-  pwdInput.select();
-}
-
-document.getElementById('backup').addEventListener('click', () => openPasswordDialog('backup'));
-document.getElementById('restore').addEventListener('click', async () => {
-  const picked = await window.flowHelper.restorePickFile();
-  if (picked.ok) openPasswordDialog('restore', picked.fileName);
-  else if (!picked.canceled) document.getElementById('backup-status').textContent = picked.message;
-});
-document.getElementById('pwd-cancel').addEventListener('click', async () => {
-  if (pwdMode === 'restore') await window.flowHelper.restoreCancel();
-  closePasswordDialog();
-});
-pwdOk.addEventListener('click', async () => {
-  const password = pwdInput.value;
-  if (pwdMode === 'backup') {
-    if (password.length < 8) { showPwdError('Password backup minimal 8 karakter.'); return; }
-    if (password !== pwdConfirm.value) { showPwdError('Password dan ulangannya tidak sama.'); return; }
-  } else if (!password) {
-    showPwdError('Password tidak boleh kosong.');
-    return;
-  }
-  pwdError.style.display = 'none';
-  pwdOk.disabled = true;
-  pwdOk.textContent = pwdMode === 'backup' ? 'Membuat backup…' : 'Memulihkan & membuka Flow…';
-  const result = pwdMode === 'backup'
-    ? await window.flowHelper.backupSessions(password)
-    : await window.flowHelper.restoreSessions(password);
-  if (!result.ok && !result.canceled) { showPwdError(result.message); return; }
-  closePasswordDialog();
-  document.getElementById('backup-status').textContent = result.message || '';
-  if (result.state) { state = result.state; render(); }
-});
-pwdInput.addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
-  if (pwdMode === 'backup' && document.activeElement === pwdInput) pwdConfirm.focus();
-  else pwdOk.click();
-});
-pwdConfirm.addEventListener('keydown', e => {
-  if (e.key === 'Enter') pwdOk.click();
-});
-
-
-// Bar tab: satu tab per akun terbuka; × menutup tab saja, akun dan
-// sesi loginnya tetap tersimpan.
 function renderTabs() {
-  const bar = document.getElementById('tabbar');
-  if (!bar) return;
+  const bar = $('tabbar');
   bar.innerHTML = '';
-  const tabs = state.tabIds || [];
-  for (const id of tabs) {
+  for (const id of state.openTabIds || []) {
     const account = state.accounts.find(a => a.id === id);
     if (!account) continue;
     const el = document.createElement('div');
     el.className = 'tab' + (id === state.activeId ? ' active' : '');
-    el.title = account.name + (account.opened ? '' : ' (belum dimuat, klik untuk membuka)');
-    el.innerHTML = '<span class="dot" style="background:' + esc(account.color) + '"></span>' +
-      '<span class="tname">' + esc(account.name) + '</span>' +
-      '<button class="tclose" title="Tutup tab (akun & sesi tetap tersimpan)">×</button>';
+    el.title = account.name + ' • ' + window.flowHelper.modeLabel(account.mode);
+    el.innerHTML = '<span class="tname">' + esc(account.name) + '</span>' +
+      '<span class="tmode">' + esc(window.flowHelper.modeLabel(account.mode)) + '</span>' +
+      '<button class="tclose" title="Tutup tab (profil dan sesi tetap tersimpan)">×</button>';
     el.addEventListener('click', async e => {
-      if (e.target.closest('.tclose')) {
-        state = await window.flowHelper.closeTab(id);
-      } else {
-        state = await window.flowHelper.activate(id);
-      }
+      state = e.target.closest('.tclose')
+        ? await window.flowHelper.closeTab(id)
+        : await window.flowHelper.activate(id);
       render();
     });
     bar.appendChild(el);
   }
-  const addBtn = document.createElement('button');
-  addBtn.id = 'tab-add';
-  addBtn.textContent = '+';
-  addBtn.title = 'Tambah akun Google (tab baru)';
-  addBtn.addEventListener('click', () =>
-    openDialog({ type: 'add' }, 'Tambah akun Google', 'Akun ' + (state.accounts.length + 1)));
-  bar.appendChild(addBtn);
-  document.getElementById('placeholder').style.display =
-    state.activeId ? 'none' : 'flex';
 }
 
-// Panel Antrean Otomatis (modal) + strip status di sidebar.
-function renderAuto() {
-  const auto = state.auto || { phase: 'idle', message: '', log: [] };
-  document.getElementById('auto-folder').textContent =
-    state.outputFolder || 'belum dipilih';
-  document.getElementById('auto-message').textContent = auto.message || '';
-  const logEl = document.getElementById('auto-log');
-  logEl.textContent = (auto.log || []).map(l => l.at + '  ' + l.text).join('\n');
-  logEl.scrollTop = logEl.scrollHeight;
-  const running = auto.phase === 'running';
-  const paused = auto.phase === 'paused';
-  const attention = auto.phase === 'attention';
-  document.getElementById('auto-start').disabled = running || paused || attention;
-  document.getElementById('auto-pause').disabled = !running;
-  document.getElementById('auto-resume').disabled = !paused;
-  document.getElementById('auto-stop').disabled = !(running || paused || attention);
-  const att = document.getElementById('auto-attention');
-  att.classList.toggle('show', attention);
-  if (attention) document.getElementById('auto-attention-text').textContent = auto.message || '';
-  const strip = document.getElementById('auto-strip');
-  const showStrip = running || paused || attention;
-  strip.classList.toggle('show', showStrip);
-  strip.classList.toggle('attention', attention);
-  if (showStrip) {
-    strip.textContent = (attention ? '⚠ Perlu bantuan: ' : '🤖 Antrean Otomatis: ') +
-      (auto.message || '');
+function renderStatus() {
+  const active = activeAccount();
+  $('status-active').textContent = active
+    ? active.name + ' • ' + window.flowHelper.modeLabel(active.mode) + ' • ' +
+      (active.email || 'Email belum terbaca')
+    : '';
+  const nextFile = $('next-file');
+  if (document.activeElement !== nextFile) nextFile.value = state.nextFileName || '';
+  $('status-text').textContent = state.statusText || '';
+  $('status-text').title = state.statusText || '';
+  $('status-progress').textContent = state.statusProgress || '';
+  const running = state.auto.phase === 'running' || state.auto.phase === 'paused';
+  document.body.classList.toggle('auto-running', running);
+  $('status-pause').textContent = state.auto.phase === 'paused' ? '▶ Lanjut' : '⏸ Pause';
+}
+
+function queueDraft() {
+  return {
+    text: $('queue-prompts').value,
+    prefix: $('queue-prefix').value,
+    startNumber: Number($('queue-start-number').value) || 1
+  };
+}
+
+function renderQueue() {
+  $('queue-folder').textContent = state.outputDir || '';
+  const wrap = $('queue-accounts');
+  wrap.innerHTML = '';
+  for (const account of window.flowHelper.sortAccounts(state.accounts)) {
+    const row = document.createElement('label');
+    row.className = 'queue-account' + (account.disabled ? ' disabled' : '');
+    row.innerHTML = '<input type="checkbox"' +
+      (account.queueSelected ? ' checked' : '') +
+      (account.disabled ? ' disabled' : '') + '>' +
+      '<span>' + esc(account.name) + '</span>' +
+      '<span class="qmode">' + esc(window.flowHelper.modeLabel(account.mode)) +
+      ' • ' + (account.pro ? 'Pro' : 'Free') + '</span>' +
+      (account.disabled ? '<span class="qcredit">kredit habis</span>' : '');
+    row.querySelector('input').addEventListener('change', async e => {
+      state = await window.flowHelper.setQueueSelected(account.id, e.target.checked);
+      render();
+    });
+    wrap.appendChild(row);
   }
+  const draft = queueDraft();
+  const preview = window.flowHelper.previewQueue(
+    draft.text, state.accounts, state.openTabIds, draft.startNumber);
+  $('queue-preview').textContent = 'Pratinjau: ' + preview.label;
+  const auto = state.auto || { scenes: [], savedCount: 0 };
+  const scenes = auto.scenes && auto.scenes.length
+    ? auto.scenes
+    : preview.prompts.map(p => ({
+        number: p.number, prompt: p.prompt, status: 'menunggu',
+        accountName: '', detail: ''
+      }));
+  const total = scenes.length;
+  const current = total
+    ? Math.min(total, Math.max(1, (auto.currentIndex || 0) + 1)) : 0;
+  $('queue-progress-title').textContent = total
+    ? 'Scene ' + current + '/' + total +
+      (auto.currentAccountName ? ' • ' + auto.currentAccountName : '') +
+      ' • ' + (auto.message || '')
+    : 'Belum ada prompt terdeteksi.';
+  $('queue-progress-detail').textContent = auto.detail || '';
+  const percent = total ? Math.round(((auto.savedCount || 0) / total) * 100) : 0;
+  $('queue-progress-bar').style.width = percent + '%';
+  $('queue-progress-status').textContent = total
+    ? 'Tersimpan ' + (auto.savedCount || 0) + '/' + total + ' (' + percent + '%)'
+    : '';
+  const list = $('queue-scenes');
+  list.innerHTML = '';
+  for (const scene of scenes) {
+    const row = document.createElement('div');
+    row.className = 'scene-row';
+    const snippet = String(scene.prompt || '').slice(0, 110);
+    row.innerHTML = '<b>Scene ' + esc(scene.number) + '</b> • ' + esc(scene.status || 'menunggu') +
+      (scene.accountName ? ' • ' + esc(scene.accountName) : '') +
+      (scene.detail ? ' • ' + esc(scene.detail) : '') +
+      '<div class="snippet">' + esc(snippet) + '</div>';
+    list.appendChild(row);
+  }
+  const running = auto.phase === 'running' || auto.phase === 'paused';
+  $('queue-start').disabled = running;
+  $('queue-pause').disabled = !running;
+  $('queue-pause').textContent = auto.phase === 'paused' ? '▶ Lanjut' : '⏸ Pause';
+  $('queue-stop').disabled = !running;
 }
 
-const autoDlg = document.getElementById('auto-dlg');
-function openAuto() { setOverlay(true); if (!autoDlg.open) autoDlg.showModal(); renderAuto(); }
-function closeAuto() { if (autoDlg.open) autoDlg.close(); setOverlay(false); }
-document.getElementById('auto-open').addEventListener('click', openAuto);
-document.getElementById('auto-close').addEventListener('click', closeAuto);
-document.getElementById('auto-view-page').addEventListener('click', closeAuto);
-autoDlg.addEventListener('cancel', () => setOverlay(false));
-document.getElementById('auto-pick-folder').addEventListener('click', async () => {
-  state = await window.flowHelper.autoPickFolder(); render();
-});
-document.getElementById('auto-start').addEventListener('click', async () => {
-  state = await window.flowHelper.autoStart(); render();
-});
-document.getElementById('auto-pause').addEventListener('click', async () => {
-  state = await window.flowHelper.autoPause(); render();
-});
-document.getElementById('auto-resume').addEventListener('click', async () => {
-  state = await window.flowHelper.autoResume(); render();
-});
-document.getElementById('auto-stop').addEventListener('click', async () => {
-  state = await window.flowHelper.autoStop(); render();
-});
-document.getElementById('auto-reset').addEventListener('click', async () => {
-  if (!confirm('Reset Antrean Otomatis? Hitungan sukses per akun mulai dari nol; antrean prompt tidak dihapus.')) return;
-  state = await window.flowHelper.autoReset(); render();
-});
-for (const [id, action] of [['auto-att-resume', 'resume'], ['auto-att-done', 'done'], ['auto-att-skip', 'skip']]) {
-  document.getElementById(id).addEventListener('click', async () => {
-    state = await window.flowHelper.autoAttention(action); render();
+function renderUpdate() {
+  const u = state.update;
+  const s = state.updateState || { phase: 'idle' };
+  const status = $('update-status');
+  const install = $('install-update');
+  install.classList.remove('show');
+  install.disabled = false;
+  if (s.phase === 'checking') status.textContent = 'Mengecek update…';
+  else if (s.phase === 'downloading' || s.phase === 'installing') {
+    status.textContent = (s.phase === 'installing' ? 'Memasang' : 'Mengunduh') +
+      ' update' + (u ? ' v' + u.version : '') + '… ' +
+      (s.percent == null ? '' : s.percent + '%');
+  } else if (s.phase === 'downloaded') {
+    status.textContent = 'Update terpasang, restart untuk memakai.';
+    const key = u ? u.version + ':' + (u.commit || '') : 'downloaded';
+    if (shownUpdateKey !== key) {
+      shownUpdateKey = key;
+      showDialog($('update-dlg'));
+    }
+  } else if (s.phase === 'error') {
+    status.textContent = 'Cek update gagal' + (s.error ? ': ' + s.error : '.');
+    if (u) install.classList.add('show');
+  } else if (u) {
+    const size = window.flowHelper.formatSize(u.size);
+    status.textContent = 'Ada update v' + u.version + (size ? ' (' + size + ')' : '');
+    install.classList.add('show');
+  } else if (s.phase === 'latest') {
+    status.textContent = 'Sudah versi terbaru.';
+  } else {
+    status.textContent = '';
+  }
+  status.title = status.textContent;
+}
+
+// Tab ribbon
+for (const tab of document.querySelectorAll('.ribbon-tab')) {
+  tab.addEventListener('click', () => {
+    for (const t of document.querySelectorAll('.ribbon-tab')) {
+      t.classList.toggle('active', t === tab);
+    }
+    for (const panel of document.querySelectorAll('.ribbon-panel')) {
+      panel.classList.toggle('active', panel.id === 'panel-' + tab.dataset.panel);
+    }
   });
 }
-document.getElementById('rename-active').addEventListener('click', () => {
-  const account = state.accounts.find(a => a.id === state.activeId);
-  if (account) openDialog({ type: 'rename', id: account.id }, 'Ganti nama akun', account.name);
+$('credit-link').addEventListener('click', e => {
+  e.preventDefault();
+  window.flowHelper.openExternal('https://facebook.com/clayfit');
 });
-document.getElementById('remove-active').addEventListener('click', async () => {
-  const account = state.accounts.find(a => a.id === state.activeId);
-  if (!account) return;
-  if (confirm('Hapus "' + account.name + '"? Data login akun ini di perangkat akan ikut dihapus.')) {
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+// Ribbon Akun
+$('toggle-sidebar').addEventListener('click', async () => {
+  state = await window.flowHelper.toggleSidebar();
+  render();
+});
+$('next-account').addEventListener('click', async () => {
+  state = await window.flowHelper.nextAccount();
+  render();
+});
+$('open-mode').addEventListener('click', async () => {
+  state = await window.flowHelper.openMode();
+  render();
+});
+$('reset-all').addEventListener('click', async () => {
+  state = await window.flowHelper.resetAll();
+  render();
+});
+$('pick-folder').addEventListener('click', async () => {
+  state = await window.flowHelper.pickFolder();
+  render();
+});
+
+// Dialog akun
+function openAccountDialog(account) {
+  const dlg = $('account-dlg');
+  if (account) {
+    accountDlgMode = { type: 'edit', id: account.id, disabled: !!account.disabled };
+    $('account-title').textContent = 'Edit akun';
+    $('account-name').value = account.name;
+    $('account-mode').value = account.mode === 'gemini' ? 'gemini' : 'flow';
+    $('account-email').value = account.email || '';
+    $('account-limit').value = account.limit || 0;
+    $('account-pro').checked = !!account.pro;
+    $('account-reset').value = account.creditResetAt
+      ? (account.creditResetAt.length === 10 ? account.creditResetAt + 'T00:00' : account.creditResetAt)
+      : '';
+    $('account-activate').classList.toggle('show', !!account.disabled);
+    $('account-edit-note').style.display = 'block';
+  } else {
+    accountDlgMode = { type: 'add' };
+    $('account-title').textContent = 'Tambah akun';
+    $('account-name').value = 'Akun ' + (state.accounts.length + 1);
+    $('account-mode').value = 'flow';
+    $('account-email').value = '';
+    $('account-limit').value = 0;
+    $('account-pro').checked = false;
+    $('account-reset').value = '';
+    $('account-activate').classList.remove('show');
+    $('account-edit-note').style.display = 'none';
+  }
+  showDialog(dlg);
+  $('account-name').focus();
+  $('account-name').select();
+}
+$('add').addEventListener('click', () => openAccountDialog(null));
+$('account-cancel').addEventListener('click', () => closeDialog($('account-dlg')));
+$('account-activate').addEventListener('click', async () => {
+  if (!accountDlgMode || accountDlgMode.type !== 'edit') return;
+  state = await window.flowHelper.setCredit(accountDlgMode.id, false);
+  accountDlgMode.disabled = false;
+  $('account-reset').value = '';
+  $('account-activate').classList.remove('show');
+  render();
+});
+$('account-save').addEventListener('click', async () => {
+  const reset = $('account-reset').value;
+  const input = {
+    name: $('account-name').value,
+    mode: $('account-mode').value,
+    email: $('account-email').value,
+    limit: Number($('account-limit').value),
+    pro: $('account-pro').checked,
+    creditResetAt: reset,
+    disabled: !!(accountDlgMode && accountDlgMode.disabled && reset)
+  };
+  closeDialog($('account-dlg'));
+  state = accountDlgMode && accountDlgMode.type === 'edit'
+    ? await window.flowHelper.editAccount(accountDlgMode.id, input)
+    : await window.flowHelper.addAccount(input);
+  accountDlgMode = null;
+  render();
+});
+
+// Hapus akun: hanya kartunya, partition sesi tidak dihapus.
+function openDeleteConfirm(account) {
+  $('confirm-title').textContent = 'Hapus akun?';
+  $('confirm-text').textContent = 'Hapus "' + account.name + '" dari daftar?';
+  confirmAction = async () => {
     state = await window.flowHelper.removeAccount(account.id);
+    render();
+  };
+  showDialog($('confirm-dlg'));
+}
+$('confirm-cancel').addEventListener('click', () => closeDialog($('confirm-dlg')));
+$('confirm-ok').addEventListener('click', async () => {
+  closeDialog($('confirm-dlg'));
+  if (confirmAction) await confirmAction();
+  confirmAction = null;
+});
+
+// Panel antrean: tutup panel tidak menghentikan antrean.
+async function openQueue() {
+  $('queue-panel').classList.add('show');
+  await window.flowHelper.setQueueOpen(true);
+  renderQueue();
+}
+async function closeQueue() {
+  $('queue-panel').classList.remove('show');
+  await window.flowHelper.setQueueOpen(false);
+}
+$('generate-auto').addEventListener('click', openQueue);
+$('status-auto').addEventListener('click', openQueue);
+$('queue-close').addEventListener('click', closeQueue);
+for (const id of ['queue-prompts', 'queue-prefix', 'queue-start-number']) {
+  $(id).addEventListener('input', renderQueue);
+}
+$('queue-pick-folder').addEventListener('click', async () => {
+  state = await window.flowHelper.pickFolder();
+  render();
+});
+$('queue-start').addEventListener('click', async () => {
+  state = await window.flowHelper.queueStart(queueDraft());
+  render();
+});
+$('queue-pause').addEventListener('click', async () => {
+  state = await window.flowHelper.queuePause();
+  render();
+});
+$('queue-stop').addEventListener('click', async () => {
+  state = await window.flowHelper.queueStop();
+  render();
+});
+$('queue-reset').addEventListener('click', async () => {
+  state = await window.flowHelper.resetAll();
+  render();
+});
+$('status-pause').addEventListener('click', async () => {
+  state = await window.flowHelper.queuePause();
+  render();
+});
+$('status-stop').addEventListener('click', async () => {
+  state = await window.flowHelper.queueStop();
+  render();
+});
+$('status-open-folder').addEventListener('click', async () => {
+  state = await window.flowHelper.openFolder();
+  render();
+});
+$('next-file').addEventListener('change', async e => {
+  state = await window.flowHelper.setNextFileName(e.target.value);
+  render();
+});
+
+// Backup / restore .mmabak
+function setPwdStatus(text, kind) {
+  const el = $('pwd-status');
+  el.textContent = text || '';
+  el.className = text ? 'show' + (kind ? ' ' + kind : '') : '';
+}
+function openPasswordDialog(mode, fileName) {
+  pwdMode = mode;
+  pwdDone = false;
+  backupDir = '';
+  $('pwd-input').value = '';
+  $('pwd-confirm').value = '';
+  $('pwd-ok').disabled = false;
+  $('pwd-ok').style.display = '';
+  $('pwd-cancel').disabled = false;
+  $('pwd-cancel').textContent = 'Batal';
+  $('pwd-open-folder').classList.remove('show');
+  setPwdStatus('');
+  if (mode === 'backup') {
+    $('pwd-title').textContent = 'Backup Sesi';
+    $('pwd-text').textContent = 'Semua akun dan sesi login disimpan ke satu file .mmabak terenkripsi. ' +
+      'Buat password minimal 8 karakter; file ini seperti kunci akun dan passwordnya wajib untuk restore.';
+    $('pwd-confirm-wrap').style.display = '';
+    $('pwd-ok').textContent = 'Backup';
+  } else {
+    $('pwd-title').textContent = 'Restore .mmabak';
+    $('pwd-text').textContent = 'File: ' + (fileName || '') + '. Masukkan password backup-nya. ' +
+      'Akun dengan id sama diperbarui, akun lain tetap ada.';
+    $('pwd-confirm-wrap').style.display = 'none';
+    $('pwd-ok').textContent = 'Lanjut';
+  }
+  showDialog($('pwd-dlg'));
+  $('pwd-input').focus();
+}
+async function closePasswordDialog() {
+  $('pwd-input').value = '';
+  $('pwd-confirm').value = '';
+  if (pwdMode === 'restore' && !pwdDone) await window.flowHelper.restoreCancel();
+  pwdMode = null;
+  closeDialog($('pwd-dlg'));
+}
+$('backup').addEventListener('click', () => openPasswordDialog('backup'));
+$('restore').addEventListener('click', async () => {
+  const picked = await window.flowHelper.restorePickFile();
+  if (picked.ok) openPasswordDialog('restore', picked.fileName);
+  else if (!picked.canceled) {
+    state = await window.flowHelper.getState();
     render();
   }
 });
+$('pwd-cancel').addEventListener('click', closePasswordDialog);
+$('pwd-open-folder').addEventListener('click', async () => {
+  if (backupDir) await window.flowHelper.openBackupFolder(backupDir);
+});
+$('pwd-ok').addEventListener('click', async () => {
+  const password = $('pwd-input').value;
+  if (pwdMode === 'backup') {
+    if (password.length < 8) { setPwdStatus('Password backup minimal 8 karakter.', 'error'); return; }
+    if (password !== $('pwd-confirm').value) {
+      setPwdStatus('Password dan ulangannya tidak sama.', 'error');
+      return;
+    }
+  } else if (!password) {
+    setPwdStatus('Password tidak boleh kosong.', 'error');
+    return;
+  }
+  // Modal terkunci selama proses berjalan.
+  $('pwd-ok').disabled = true;
+  $('pwd-cancel').disabled = true;
+  $('pwd-input').disabled = true;
+  $('pwd-confirm').disabled = true;
+  setPwdStatus(pwdMode === 'backup' ? 'Membuat backup…' : 'Memulihkan sesi…', '');
+  const result = pwdMode === 'backup'
+    ? await window.flowHelper.backupSessions(password)
+    : await window.flowHelper.restoreSessions(password);
+  $('pwd-input').disabled = false;
+  $('pwd-confirm').disabled = false;
+  $('pwd-input').value = '';
+  $('pwd-confirm').value = '';
+  if (result.canceled) {
+    setPwdStatus(result.message || 'Dibatalkan.', '');
+    $('pwd-ok').disabled = false;
+    $('pwd-cancel').disabled = false;
+    return;
+  }
+  if (!result.ok) {
+    setPwdStatus(result.message || 'Gagal.', 'error');
+    $('pwd-ok').disabled = false;
+    $('pwd-cancel').disabled = false;
+    $('pwd-input').focus();
+    return;
+  }
+  pwdDone = true;
+  setPwdStatus(result.message || 'Selesai.', 'success');
+  $('pwd-ok').style.display = 'none';
+  $('pwd-cancel').disabled = false;
+  $('pwd-cancel').textContent = 'Tutup';
+  if (result.dir) {
+    backupDir = result.dir;
+    $('pwd-open-folder').classList.add('show');
+  }
+  if (result.state) { state = result.state; render(); }
+});
+$('pwd-input').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (pwdMode === 'backup') $('pwd-confirm').focus();
+  else $('pwd-ok').click();
+});
+$('pwd-confirm').addEventListener('keydown', e => {
+  if (e.key === 'Enter') $('pwd-ok').click();
+});
+
+// Bantuan + update
+$('help').addEventListener('click', () => showDialog($('help-dlg')));
+$('help-close').addEventListener('click', () => closeDialog($('help-dlg')));
+$('check-update').addEventListener('click', async () => {
+  state = await window.flowHelper.checkUpdate();
+  render();
+});
+$('install-update').addEventListener('click', async () => {
+  state = await window.flowHelper.installUpdate();
+  render();
+});
+$('update-later').addEventListener('click', () => closeDialog($('update-dlg')));
+$('update-restart').addEventListener('click', async () => {
+  closeDialog($('update-dlg'));
+  state = await window.flowHelper.restartUpdate();
+  render();
+});
+for (const dlg of document.querySelectorAll('dialog')) {
+  dlg.addEventListener('cancel', () => setOverlay(false));
+}
 
 window.flowHelper.onState(s => { state = s; render(); });
-window.flowHelper.onStatus(({ id, text }) => { statusById.set(id, text); render(); });
 window.flowHelper.getState().then(s => { state = s; render(); });

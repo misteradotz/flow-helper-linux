@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const {
   parseVersion, isNewer, pickAsset, updateFromRelease,
-  safeFileName, progressPercent, installPlan, downloadFile,
+  safeFileName, progressPercent, installPlan, downloadFile, formatSize,
   updateFromCommit, checkForSourceUpdate, isSafeRepoPath, planSourceFiles,
   rawFileUrl, readInstalledCommit, applySourceUpdate, relaunchArgs,
   COMMIT_MARKER, FILES_MARKER
@@ -249,4 +249,24 @@ test('downloadFile menolak ukuran tidak cocok dan membersihkan .part', async () 
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('formatSize untuk status ada update n KB', () => {
+  assert.equal(formatSize(0), '');
+  assert.equal(formatSize(512), '1 KB');
+  assert.equal(formatSize(123 * 1024), '123 KB');
+  assert.equal(formatSize(1.5 * 1024 * 1024), '1,5 MB');
+});
+
+test('checkForSourceUpdate menyertakan ukuran unduhan dari pohon repo', async () => {
+  const info = await checkForSourceUpdate('1.0.15', 'lama123', {
+    fetchJson: async url => url.includes('/git/trees/')
+      ? { tree: [
+          { path: 'package.json', type: 'blob', mode: '100644', size: 100 },
+          { path: 'src/main.js', type: 'blob', mode: '100644', size: 900 }
+        ] }
+      : { sha: 'baru456', commit: { message: 'update' } },
+    fetchText: async () => JSON.stringify({ version: '1.0.16' })
+  });
+  assert.equal(info.size, 1000);
 });

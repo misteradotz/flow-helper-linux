@@ -6,7 +6,7 @@
 // disimpan; dekripsi/ekripsi hanya lokal di perangkat ini.
 // Modul murni tanpa Electron supaya bisa diuji dengan node --test.
 const crypto = require('crypto');
-const { COLORS, cleanName } = require('./accounts');
+const { COLORS, cleanName, cleanMode, cleanEmail, cleanLimit, cleanCount, cleanReset, syncQuota } = require('./accounts');
 
 const MAGIC = 'MUSE-MULTI-AKUN-SESSION-BACKUP';
 const FORMAT_VERSION = 1;
@@ -60,11 +60,31 @@ function encryptBackup(payload, password) {
   return JSON.stringify(envelope, null, 2);
 }
 
-function b64(value, field) {
-  if (typeof value !== 'string' || !value) throw new Error('File backup rusak: kolom ' + field + ' hilang.');
+function b64(value, field, minLength) {
+  if (typeof value !== 'string' || !value) {
+    throw new Error('File backup rusak: kolom ' + field + ' hilang.');
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value.replace(/\s/g, ''))) {
+    throw new Error('File backup rusak: kolom ' + field + ' bukan base64 yang valid.');
+  }
   const buf = Buffer.from(value, 'base64');
-  if (!buf.length) throw new Error('File backup rusak: kolom ' + field + ' kosong.');
+  if (!buf.length || (minLength && buf.length < minLength)) {
+    throw new Error('File backup rusak: kolom ' + field + ' kosong atau terlalu pendek.');
+  }
   return buf;
+}
+
+// Nama file backup bawaan Desktop + pastikan ekstensi .mmabak menempel
+// walau pengguna menghapusnya di dialog simpan.
+function backupFileName(date) {
+  const d = date instanceof Date ? date : new Date();
+  const stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+    '-' + String(d.getDate()).padStart(2, '0');
+  return 'flow-helper-session-backup-' + stamp + '.mmabak';
+}
+function ensureMmabakExtension(filePath) {
+  const s = String(filePath || '');
+  return /\.(mmabak|mbackup)$/i.test(s) ? s : s + '.mmabak';
 }
 
 // Teks/objek .mmabak + password -> payload bersih. Toleran terhadap variasi
@@ -82,8 +102,23 @@ function decryptBackup(raw, password) {
   if (!envelope || typeof envelope !== 'object') {
     throw new Error('File ini bukan backup .mmabak yang valid.');
   }
+  const appTag = String(envelope.app || envelope.appName || envelope.platform || '').toLowerCase();
+  const magicTag = String(envelope.magic || '').toLowerCase();
+  if (/android|mbackup/.test(appTag) || /android/.test(magicTag)) {
+    throw new Error('File ini backup Android, bukan backup sesi Flow Helper Desktop/Linux (.mmabak).');
+  }
+  if (/muse[- ]?multi/.test(appTag)) {
+    throw new Error('File ini backup Muse Multi Akun, bukan backup sesi Flow Helper (.mmabak).');
+  }
+  const looksEncrypted = envelope.salt && (envelope.data || envelope.ciphertext);
+  if (!looksEncrypted && (Array.isArray(envelope.accounts) || Array.isArray(envelope.profiles))) {
+    throw new Error('File ini JSON akun Chromebook tanpa enkripsi sesi, bukan backup .mmabak. Backup dulu dari aplikasi asal.');
+  }
   if (envelope.magic !== undefined && envelope.magic !== MAGIC) {
     throw new Error('File ini bukan backup Flow Helper (.mmabak).');
+  }
+  if (!looksEncrypted) {
+    throw new Error('File ini bukan backup Flow Helper (.mmabak): kolom salt/data tidak ada.');
   }
   if (envelope.version !== undefined && Number(envelope.version) !== FORMAT_VERSION) {
     throw new Error('Versi format backup ' + envelope.version + ' belum didukung aplikasi ini.');
@@ -109,9 +144,9 @@ function decryptBackup(raw, password) {
       throw new Error('Parameter enkripsi backup tidak wajar, restore dibatalkan.');
     }
   }
-  const salt = b64(envelope.salt, 'salt');
-  const iv = b64(envelope.iv || envelope.nonce, 'iv');
-  const tag = b64(envelope.tag || envelope.authTag, 'tag');
+  const salt = b64(envelope.salt, 'salt', 8);
+  const iv = b64(envelope.iv || envelope.nonce, 'iv', 12);
+  const tag = b64(envelope.tag || envelope.authTag, 'tag', 16);
   const data = b64(envelope.data || envelope.ciphertext, 'data');
   const key = deriveKey(pw, salt, params);
   let plain;
@@ -186,8 +221,18 @@ function sanitizePayload(raw) {
       id,
       name: cleanName(item.name, 'Akun ' + (profiles.length + 1)),
       avatar: cleanOptional(item.avatar, 200),
-      quota: cleanOptional(item.quota, 100),
-      quotaReset: cleanOptional(item.quotaReset, 100)
+      mode: cleanMode(item.mode),
+      email: cleanEmail(item.email),
+      limit: cleanLimit(item.limit),
+      used: cleanCount(item.used !== undefined ? item.used : item.quota),
+      disabled: item.disabled === true,
+      queueSelected: item.queueSelected !== false,
+      queueUsed: cleanCount(item.queueUsed),
+      queueExhausted: item.queueExhausted === true,
+      pro: item.pro === true,
+      creditResetAt: cleanReset(item.creditResetAt || item.quotaReset),
+      quota: cleanCount(item.used !== undefined ? item.used : item.quota),
+      quotaReset: cleanReset(item.creditResetAt || item.quotaReset) || null
     });
   }
   const sessionsByProfile = new Map();
@@ -217,7 +262,10 @@ function sanitizePayload(raw) {
       profiles.push({
         id: profileId,
         name: 'Akun ' + (profiles.length + 1),
-        avatar: null, quota: null, quotaReset: null
+        avatar: null, mode: 'flow', email: '', limit: 0, used: 0,
+        disabled: false, queueSelected: true, queueUsed: 0,
+        queueExhausted: false, pro: false, creditResetAt: '',
+        quota: 0, quotaReset: null
       });
     }
   }
@@ -250,8 +298,13 @@ function buildPayload(accountsWithCookies, appVersion) {
       // Warna akun disimpan di avatar supaya restore di sini warnanya sama;
       // versi desktop mengabaikan/menampilkan apa adanya.
       avatar: account.avatar || account.color || null,
-      quota: account.generateCount !== undefined ? account.generateCount : (account.quota !== undefined ? account.quota : null),
-      quotaReset: account.creditResetAt !== undefined ? account.creditResetAt : (account.quotaReset !== undefined ? account.quotaReset : null)
+      mode: account.mode, email: account.email, limit: account.limit,
+      used: account.used !== undefined ? account.used : account.generateCount,
+      disabled: account.disabled, queueSelected: account.queueSelected,
+      queueUsed: account.queueUsed, queueExhausted: account.queueExhausted,
+      pro: account.pro, creditResetAt: account.creditResetAt,
+      quota: account.used !== undefined ? account.used : (account.generateCount !== undefined ? account.generateCount : account.quota),
+      quotaReset: account.creditResetAt || account.quotaReset || null
     })),
     sessions: list.map(({ account, cookies }) => ({
       profileId: account.id,
@@ -322,27 +375,28 @@ function planRestore(payload, existingAccounts) {
     const old = byId.get(profile.id);
     const avatarColor = typeof profile.avatar === 'string' && COLORS.includes(profile.avatar)
       ? profile.avatar : null;
-    const account = old ? {
-      ...old,
+    const restored = {
       name: profile.name,
-      color: avatarColor || old.color,
       avatar: profile.avatar,
-      quota: profile.quota,
-      quotaReset: profile.quotaReset,
-      generateCount: profile.quota,
-      creditResetAt: profile.quotaReset
+      mode: cleanMode(profile.mode),
+      email: cleanEmail(profile.email),
+      limit: cleanLimit(profile.limit),
+      used: cleanCount(profile.used !== undefined ? profile.used : profile.quota),
+      disabled: profile.disabled === true,
+      queueSelected: profile.queueSelected !== false,
+      queueUsed: cleanCount(profile.queueUsed),
+      queueExhausted: profile.queueExhausted === true,
+      pro: profile.pro === true,
+      creditResetAt: cleanReset(profile.creditResetAt || profile.quotaReset)
+    };
+    const account = syncQuota(old ? {
+      ...old, ...restored, color: avatarColor || old.color
     } : {
-      id: profile.id,
-      name: profile.name,
+      id: profile.id, ...restored,
       color: avatarColor || COLORS[(existing.length + i) % COLORS.length],
-      avatar: profile.avatar,
-      quota: profile.quota,
-      quotaReset: profile.quotaReset,
-      generateCount: profile.quota,
-      creditResetAt: profile.quotaReset,
       createdAt: new Date().toISOString(),
       lastOpenedAt: null
-    };
+    });
     return { account, isNew: !old, cookies: cookiesByProfile.get(profile.id) || [] };
   });
   return entries;
@@ -351,5 +405,6 @@ function planRestore(payload, existingAccounts) {
 module.exports = {
   MAGIC, FORMAT_VERSION, SCRYPT, MAX_SESSIONS, MAX_COOKIES_PER_SESSION,
   MIN_PASSWORD_LENGTH, encryptBackup, decryptBackup, sanitizePayload,
-  buildPayload, electronCookieToBackup, cookieToSetDetails, planRestore
+  buildPayload, electronCookieToBackup, cookieToSetDetails, planRestore,
+  backupFileName, ensureMmabakExtension
 };

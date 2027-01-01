@@ -2,89 +2,111 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  MAX_SUCCESS_PER_ACCOUNT, DELAY_MS, detectPageState, planAutoRun,
-  resultFileName, uniqueFileName, clearDownloadCandidate, createAutoState, autoLog
+  MAX_SUCCESS_PER_ACCOUNT, DELAY_MS, READY_TIMEOUT_MS, PRECHECK_MS,
+  GENERATE_TIMEOUT_MS, POLL_MS, DOWNLOAD_MANUAL_AFTER_MS,
+  detectPageState, chooseCandidate, chooseNextAccount, delayBeforeScene,
+  resultFileName, uniqueFileName, clearDownloadCandidate,
+  createAutoState, autoProgressText, savedPercent
 } = require('../src/auto');
-const { sanitizeTabIds, openTab, closeTab } = require('../src/tabs');
+const { sanitizeTabIds, openTab, closeTab, canCloseTab } = require('../src/tabs');
 const {
-  inspectScript, pasteScript, clickGenerateScript, clickDownloadScript
+  inspectScript, pasteScript, clickGenerateScript, pressEnterScript, clickDownloadScript
 } = require('../src/auto-page');
 
-test('aturan tetap: maks 2 sukses per akun, jeda 10 detik', () => {
+test('aturan tetap Desktop: maks 2/akun, jeda 10dtk, siap 10dtk, hasil 10mnt cek 3dtk, manual 25dtk', () => {
   assert.equal(MAX_SUCCESS_PER_ACCOUNT, 2);
   assert.equal(DELAY_MS, 10000);
+  assert.equal(READY_TIMEOUT_MS, 10000);
+  assert.equal(PRECHECK_MS, 3000);
+  assert.equal(GENERATE_TIMEOUT_MS, 600000);
+  assert.equal(POLL_MS, 3000);
+  assert.equal(DOWNLOAD_MANUAL_AFTER_MS, 25000);
 });
 
-test('deteksi kredit habis / login / captcha (ID+EN), captcha menang', () => {
+test('deteksi kredit/login/captcha, captcha menang', () => {
   assert.equal(detectPageState({ url: 'https://labs.google/fx/tools/flow', text: 'Kredit Anda habis' }), 'credit');
-  assert.equal(detectPageState({ url: 'https://labs.google/fx/tools/flow', text: 'Out of credits' }), 'credit');
   assert.equal(detectPageState({ url: 'https://accounts.google.com/signin', text: '' }), 'login');
-  assert.equal(detectPageState({ url: 'https://labs.google/fx/tools/flow', text: 'Sign in to continue' }), 'login');
   assert.equal(detectPageState({ url: 'https://labs.google/fx/tools/flow', text: 'Verify you are human captcha' }), 'captcha');
-  assert.equal(detectPageState({ url: 'https://labs.google/fx/tools/flow', text: 'Saya bukan robot' }), 'captcha');
   assert.equal(detectPageState({ url: 'https://labs.google/fx/tools/flow', text: 'Describe your video' }), 'ready');
 });
 
-test('rencana: 2 per akun berurutan, akun kredit habis dilewati, sukses tercatat mengurangi jatah', () => {
-  const queue = [1, 2, 3, 4, 5].map(i => ({ id: 'j' + i, done: false }));
+test('skor kandidat: ambang 90, blacklist dibuang, ambigu ditolak', () => {
+  assert.equal(chooseCandidate([{ score: 89 }]).ok, false);
+  assert.equal(chooseCandidate([{ score: 120, blacklisted: true }]).ok, false);
+  assert.equal(chooseCandidate([{ score: 100 }, { score: 95 }]).reason, 'ambigu');
+  const picked = chooseCandidate([{ score: 90 }, { score: 110, label: 'Generate' }]);
+  assert.equal(picked.ok, true);
+  assert.equal(picked.candidate.label, 'Generate');
+});
+
+test('akun antrean berikutnya urutan siap, jeda hanya akun sama', () => {
   const accounts = [
-    { id: 'a1', creditResetAt: null },
-    { id: 'a2', creditResetAt: '2999-01-01' },
-    { id: 'a3', creditResetAt: null }
+    { id: 'b', name: 'B', mode: 'flow', queueSelected: true, queueUsed: 2, queueExhausted: true, limit: 0, used: 0 },
+    { id: 'a', name: 'A', mode: 'flow', queueSelected: true, queueUsed: 1, limit: 0, used: 0 },
+    { id: 'c', name: 'C', mode: 'flow', queueSelected: true, queueUsed: 0, limit: 0, used: 0 }
   ];
-  const { plan, unplannedJobIds } = planAutoRun(queue, accounts, { a1: 1 }, '2027-01-01');
-  assert.deepEqual(plan, [
-    { accountId: 'a1', jobIds: ['j1'] },
-    { accountId: 'a3', jobIds: ['j2', 'j3'] }
-  ]);
-  assert.deepEqual(unplannedJobIds, ['j4', 'j5']);
+  assert.equal(chooseNextAccount(accounts, ['a', 'b', 'c']).id, 'a');
+  assert.equal(delayBeforeScene('a', 'a'), 10000);
+  assert.equal(delayBeforeScene('a', 'c'), 0);
+  assert.equal(delayBeforeScene(null, 'a'), 0);
 });
 
-test('nama file hasil dari scene, nama pengguna menang, karakter terlarang dibersihkan', () => {
-  assert.equal(resultFileName({ title: 'Episode 1', scene: '3' }, '.mp4'), 'Episode 1 - Scene 3.mp4');
-  assert.equal(resultFileName({ scene: '7' }), 'Scene 7.mp4');
-  assert.equal(resultFileName({ fileName: 'hasil akhir' }, 'webm'), 'hasil akhir.webm');
-  assert.equal(resultFileName({ title: 'a/b:c', scene: '1' }), 'a b c - Scene 1.mp4');
-  assert.equal(uniqueFileName(['Scene 1.mp4'], 'Scene 1.mp4'), 'Scene 1 (2).mp4');
-  assert.equal(uniqueFileName(['scene 1.mp4', 'Scene 1 (2).mp4'], 'Scene 1.mp4'), 'Scene 1 (3).mp4');
+test('nama file scene: awalan+nomor, ekstensi asli, terlarang jadi -, maks 120, suffix -2', () => {
+  assert.equal(resultFileName('scene-', 3, '.mp4'), 'scene-3.mp4');
+  assert.equal(resultFileName('', 7, 'webm'), 'scene-7.webm');
+  assert.equal(resultFileName('ep 1/scene:', 2, '.mp4'), 'ep-1-scene-2.mp4');
+  assert.ok(resultFileName('x'.repeat(200), 1, '.mp4').length <= 120);
+  assert.equal(uniqueFileName(['scene-1.mp4'], 'scene-1.mp4'), 'scene-1-2.mp4');
+  assert.equal(uniqueFileName(['scene-1.mp4', 'scene-1-2.mp4'], 'scene-1.mp4'), 'scene-1-3.mp4');
 });
 
-test('download otomatis hanya bila tepat satu kandidat baru (jelas)', () => {
-  const before = ['dl:0:download'];
-  assert.equal(clearDownloadCandidate(before, [{ key: 'dl:0:download' }]).clear, false);
-  const one = clearDownloadCandidate(before,
-    [{ key: 'dl:0:download' }, { key: 'dl:1:download', index: 1 }]);
-  assert.equal(one.clear, true);
-  assert.equal(one.candidate.index, 1);
+test('probe download jelas: video baru + tepat satu tombol download baru', () => {
+  const before = ['dl:download||0'];
+  const noMedia = clearDownloadCandidate(before,
+    [{ key: 'dl:download||0' }, { key: 'dl:download||1', index: 1 }],
+    ['video:lama'], ['video:lama']);
+  assert.equal(noMedia.clear, false);
+  const clear = clearDownloadCandidate(before,
+    [{ key: 'dl:download||0' }, { key: 'dl:download||1', index: 1 }],
+    ['video:lama'], ['video:lama', 'video:baru']);
+  assert.equal(clear.clear, true);
+  assert.equal(clear.candidate.index, 1);
   const many = clearDownloadCandidate(before,
-    [{ key: 'dl:0:download' }, { key: 'dl:1:download' }, { key: 'dl:2:download' }]);
+    [{ key: 'a' }, { key: 'b' }], [], ['video:baru']);
   assert.equal(many.clear, false);
   assert.equal(many.freshCount, 2);
 });
 
-test('state otomatis + log terbatas', () => {
+test('ringkasan progres Scene x/total • status • akun, persen tersimpan', () => {
   const st = createAutoState();
-  assert.equal(st.phase, 'idle');
-  for (let i = 0; i < 100; i++) autoLog(st, 'baris ' + i);
-  assert.equal(st.log.length, 80);
-  assert.equal(st.message, 'baris 99');
+  st.scenes = [{}, {}, {}];
+  st.currentIndex = 1;
+  st.phase = 'paused';
+  st.currentAccountName = 'Akun 1';
+  st.savedCount = 1;
+  assert.equal(autoProgressText(st), 'Scene 2/3 • Dijeda • Akun 1');
+  assert.equal(savedPercent(st), 33);
 });
 
-test('tab per akun: buka stabil, tutup pilih tetangga, akun tidak ikut hilang', () => {
+test('tab: urutan dipulihkan, tutup tetangga aktif, tab terakhir/antrean ditolak', () => {
   const accounts = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
   assert.deepEqual(sanitizeTabIds(['b', 'x', 'b', 'a'], accounts), ['b', 'a']);
   assert.deepEqual(openTab(['a'], 'b'), ['a', 'b']);
-  assert.deepEqual(openTab(['a', 'b'], 'a'), ['a', 'b']);
   assert.deepEqual(closeTab(['a', 'b', 'c'], 'b', 'b'), { tabs: ['a', 'c'], activeId: 'c' });
   assert.deepEqual(closeTab(['a', 'b'], 'b', 'b'), { tabs: ['a'], activeId: 'a' });
-  assert.deepEqual(closeTab(['a'], 'a', 'a'), { tabs: [], activeId: null });
-  assert.deepEqual(closeTab(['a', 'b'], 'a', 'b'), { tabs: ['b'], activeId: 'b' });
+  assert.equal(canCloseTab(['a'], 'a', null).ok, false);
+  assert.match(canCloseTab(['a'], 'a', null).reason, /Tab terakhir/);
+  const busy = canCloseTab(['a', 'b'], 'a', { phase: 'running', currentAccountId: 'a' });
+  assert.equal(busy.ok, false);
+  assert.match(busy.reason, /Stop dulu/);
+  assert.equal(canCloseTab(['a', 'b'], 'b', { phase: 'running', currentAccountId: 'a' }).ok, true);
 });
 
-test('skrip halaman valid sintaks dan prompt ter-escape aman', () => {
-  for (const script of [inspectScript(), clickGenerateScript(), clickDownloadScript(2),
-    pasteScript('prompt "dengan" kutip\nbaris baru \\ miring')]) {
+test('skrip halaman valid sintaks, prompt ter-escape, ada fallback Enter', () => {
+  for (const script of [inspectScript(), clickGenerateScript(), pressEnterScript(),
+    clickDownloadScript(2), pasteScript('prompt "kutip"\nbaris \\ miring')]) {
     assert.doesNotThrow(() => new Function(script));
   }
   assert.ok(pasteScript('halo').includes('"halo"'));
+  assert.ok(inspectScript().includes('mediaKeys'));
 });

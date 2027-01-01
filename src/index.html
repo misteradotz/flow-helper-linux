@@ -3,264 +3,329 @@
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
-<title>Flow Helper</title>
+<title>Flow Helper Desktop</title>
 <style>
-  * { box-sizing: border-box; margin: 0; font-family: system-ui, "Segoe UI", Roboto, sans-serif; }
-  body { width: 100vw; height: 100vh; background: #eef5fc; color: #17324f; display: flex; flex-direction: column; overflow: hidden; }
-  /* Ribbon 96px: grup Akun / Sesi / Bantuan + tombol Antrean Otomatis. */
-  #ribbon { height: 96px; flex: none; padding: 8px 12px 6px; background: linear-gradient(#eaf3fd,#cfe4f7); border-bottom: 1px solid #9dbfdd; display: flex; align-items: stretch; gap: 10px; overflow-x: auto; }
-  .brand { display: flex; align-items: center; gap: 10px; padding-right: 12px; border-right: 1px solid #b8d2ea; }
-  .logo { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; background: #000; flex: none; }
-  .brand h1 { font-size: 16px; line-height: 1.2; white-space: nowrap; }
-  .brand p { display: none; }
-  .group { display: flex; flex-direction: column; }
-  .group .buttons { flex: 1; display: flex; gap: 6px; align-items: stretch; }
-  .group .glabel { text-align: center; font-size: 11px; color: #4d6f8f; padding-top: 3px; }
-  .rbtn { background: #fff; color: #17324f; border: 1px solid #c9ddef; border-radius: 6px; padding: 6px 6px; font-size: 11px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 50px; }
-  .rbtn .ico { font-size: 17px; line-height: 1; }
-  .rbtn:hover { background: #f2f7fc; }
-  .rbtn.on { background: #2f6fb2; color: #fff; border-color: #2f6fb2; }
-  #auto-open { margin-left: auto; background: #1c7c3c; color: #fff; border: 0; border-radius: 8px; padding: 10px 12px; font-size: 13px; flex: none; font-weight: 800; cursor: pointer; align-self: center; }
-  #auto-open:hover { background: #166534; }
-  /* Baris utama: sidebar 270px + area tab/web. */
+  * { box-sizing: border-box; margin: 0; font-family: "Segoe UI", Calibri, Arial, sans-serif; }
+  body { width: 100vw; height: 100vh; background: #f3f8fd; color: #1f3864; display: flex; flex-direction: column; overflow: hidden; }
+  button { font-family: inherit; cursor: pointer; }
+  /* Titlebar gradasi biru */
+  #titlebar { height: 40px; flex: none; background: linear-gradient(90deg, #2b579a, #1f4e79); color: #fff; display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+  #titlebar .app-name { font-size: 15px; font-weight: 600; white-space: nowrap; }
+  #titlebar .app-version { font-size: 12px; color: #bcd8f2; white-space: nowrap; }
+  #titlebar .credit { margin-left: auto; font-size: 12px; white-space: nowrap; }
+  #titlebar .credit a { color: #fff; text-decoration: none; }
+  #titlebar .credit a:hover { text-decoration: underline; }
+  /* Tab ribbon + ribbon */
+  #ribbon-tabs { height: 30px; flex: none; background: #dbe9f7; display: flex; align-items: flex-end; gap: 2px; padding: 4px 10px 0; }
+  .ribbon-tab { border: 1px solid transparent; border-bottom: 0; background: transparent; color: #41618f; font-size: 13px; padding: 5px 16px 6px; border-radius: 6px 6px 0 0; }
+  .ribbon-tab.active { background: #f3f8fd; border-color: #b4cce7; font-weight: 600; color: #1f3864; }
+  #ribbon { min-height: 76px; flex: none; background: #f3f8fd; border-bottom: 1px solid #b4cce7; display: flex; align-items: stretch; padding: 6px 10px 4px; overflow-x: auto; }
+  .ribbon-panel { display: none; align-items: flex-start; gap: 6px; flex: 1; min-width: 0; }
+  .ribbon-panel.active { display: flex; }
+  .rbtn { background: #fff; color: #1f3864; border: 1px solid #b4cce7; border-radius: 6px; width: 58px; height: 58px; flex: none; font-size: 10.5px; line-height: 1.15; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 2px; text-align: center; }
+  .rbtn .ico { font-size: 16px; line-height: 1; }
+  .rbtn:hover { background: #dcebf9; }
+  .rbtn.wide { width: 76px; }
+  .ribbon-caption { font-size: 10px; color: #41618f; align-self: center; max-width: 130px; line-height: 1.3; }
+  #update-status-wrap { margin-left: auto; max-width: 340px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #41618f; }
+  #update-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #install-update { display: none; background: #2b579a; color: #fff; border: 0; border-radius: 6px; padding: 8px 12px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  #install-update.show { display: block; }
+  /* Baris utama */
   #main { flex: 1; display: flex; min-height: 0; }
-  #sidebar { width: 270px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #c9ddef; background: #eef5fc; overflow: hidden; }
-  body.collapsed #sidebar { width: 72px; }
-  #sidebar-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
-  #sidebar-head b { font-size: 13px; }
-  #toggle-sidebar { margin-left: auto; background: #fff; color: #17324f; border: 1px solid #a9c6e2; border-radius: 8px; width: 30px; height: 30px; cursor: pointer; font-size: 16px; flex: none; }
-  #summary { padding: 4px 12px 8px; font-size: 12px; color: #6d87a3; }
-  #list { flex: 1; overflow-y: auto; padding: 4px 10px; }
-  .account { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: #fff; border: 1px solid #c9ddef; border-radius: 6px; margin-bottom: 8px; padding: 10px; color: inherit; cursor: pointer; }
-  .account:hover { background: #f2f7fc; }
-  .account.active { border-color: #2f6fb2; box-shadow: 0 0 0 2px #bcd8f2; }
-  .avatar { width: 38px; height: 38px; border-radius: 50%; color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none; font-size: 16px; }
+  #sidebar { width: 270px; flex: none; background: #dbe9f7; border-right: 1px solid #b4cce7; padding: 10px; display: flex; flex-direction: column; overflow: hidden; }
+  body.collapsed #sidebar { width: 56px; padding: 10px 6px; }
+  #sidebar-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  #sidebar-head b { font-size: 12px; letter-spacing: .04em; white-space: nowrap; }
+  #toggle-sidebar { margin-left: auto; width: 24px; height: 24px; flex: none; background: #fff; color: #1f3864; border: 1px solid #b4cce7; border-radius: 4px; font-size: 12px; line-height: 1; }
+  body.collapsed #sidebar-head b { display: none; }
+  body.collapsed #toggle-sidebar { margin: 0 auto; }
+  #list { flex: 1; overflow-y: auto; overflow-x: hidden; }
+  .account { background: #fff; border: 1px solid #b4cce7; border-radius: 8px; padding: 9px; margin-bottom: 8px; cursor: pointer; }
+  .account.active { background: #cfe2f3; border-color: #2b579a; box-shadow: inset 3px 0 0 #2b579a; }
+  .account.disabled, .account.exhausted { background: #e9e9e9; border-color: #bdbdbd; opacity: .68; filter: grayscale(1); }
+  .account .top { display: flex; align-items: center; gap: 9px; }
+  .avatar { width: 36px; height: 36px; border-radius: 50%; background: #2b579a; color: #fff; font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; flex: none; }
+  .account.active .avatar { background: #1e7e34; box-shadow: 0 0 0 2px #fff, 0 0 0 4px #1e7e34; }
+  .account.disabled .avatar, .account.exhausted .avatar { background: #9a9a9a; box-shadow: none; }
   .meta { flex: 1; min-width: 0; }
-  .meta b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .meta span { font-size: 11px; color: #6d87a3; }
-  .tools { display: none; gap: 2px; }
-  .account:hover .tools, .account.active .tools { display: flex; }
-  .tools button { background: #e3effb; border: 0; color: inherit; border-radius: 7px; width: 26px; height: 26px; cursor: pointer; font-size: 13px; }
-  #credit-row { display: none; margin: 0 12px 10px; padding: 10px 12px; font-size: 12px; color: #c0392b; background: #fff3d6; border: 1px solid #e8c96a; border-radius: 6px; }
-  #auto-strip { display: none; margin: 0 12px 10px; padding: 10px 12px; font-size: 12px; background: #e7f6ec; border: 1px solid #9fd3ae; border-radius: 6px; line-height: 1.45; }
-  #auto-strip.show { display: block; }
-  #auto-strip.attention { background: #fff3d6; border-color: #e8c96a; }
-  footer { padding: 10px 12px; border-top: 1px solid #c9ddef; background: #eaf3fd; }
-  .credit { font-size: 11px; color: #6d87a3; text-align: center; line-height: 1.5; }
-  .credit a { color: #245a91; text-decoration: none; }
-  #update-banner { display: none; margin: 0 12px 10px; background: #fff3d6; border: 1px solid #e8c96a; border-radius: 6px; padding: 12px; font-size: 12px; }
-  #update-banner.show { display: block; }
-  #update-banner b { display: block; font-size: 13px; margin-bottom: 4px; }
-  #update-progress-wrap { display: none; margin-top: 10px; background: rgba(0,0,0,.2); border-radius: 99px; height: 10px; overflow: hidden; }
-  #update-progress-wrap.show { display: block; }
-  #update-progress { height: 100%; width: 0; background: #eab308; border-radius: 99px; transition: width .2s; }
-  #update-percent { display: none; margin-top: 5px; font-weight: 700; }
-  #update-percent.show { display: block; }
-  .update-btn { width: 100%; margin-top: 8px; background: #2f6fb2; color: #fff; border: 0; border-radius: 9px; padding: 10px; font-size: 13px; font-weight: 800; cursor: pointer; }
-  .update-btn:disabled { opacity: .55; cursor: default; }
-  #restart-update { display: none; background: #22c55e; color: #052e16; }
-  #restart-update.show { display: block; }
-  #later-update { display: none; background: #fff; color: #17324f; border: 1px solid #c9ddef; font-weight: 600; }
-  #later-update.show { display: block; }
-  body.collapsed #summary, body.collapsed .meta, body.collapsed .tools,
-  body.collapsed #sidebar-head b, body.collapsed .credit,
-  body.collapsed #credit-row, body.collapsed #auto-strip { display: none !important; }
-  body.collapsed #list { padding: 4px 8px; }
-  body.collapsed .account { justify-content: center; padding: 8px 4px; }
-  body.collapsed #update-banner { margin: 0 8px 10px; padding: 8px; }
-  body.collapsed #update-title, body.collapsed #update-text,
-  body.collapsed #update-progress-wrap, body.collapsed #update-percent { display: none !important; }
-  /* Area konten: bar tab 42px, webview native di bawahnya. */
+  .meta b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .mode { font-size: 11.5px; color: #41618f; }
+  .account .email { font-size: 12px; color: #2b579a; margin-top: 6px; word-break: break-all; }
+  .account .email.empty { color: #6d87a3; }
+  .account .used { font-size: 12px; color: #41618f; margin-top: 2px; }
+  .account .credit-note { font-size: 12px; color: #c82333; margin-top: 2px; }
+  .account .checks { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; font-size: 12px; }
+  .account .checks label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .account .checks label.queue-check { color: #1e7e34; font-weight: 600; }
+  .account .card-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .account .card-actions button { flex: 1; background: #fff; border: 1px solid #b4cce7; border-radius: 5px; padding: 5px 4px; font-size: 12px; color: #1f3864; }
+  .account .card-actions button:hover { background: #dcebf9; }
+  body.collapsed .account { padding: 6px 2px; display: flex; justify-content: center; }
+  body.collapsed .meta, body.collapsed .account .email, body.collapsed .account .used,
+  body.collapsed .account .credit-note, body.collapsed .account .checks,
+  body.collapsed .account .card-actions, body.collapsed #sidebar-folder { display: none !important; }
+  #sidebar-folder { flex: none; font-size: 11.5px; color: #41618f; border-top: 1px solid #b4cce7; padding-top: 8px; margin-top: 4px; word-break: break-all; line-height: 1.4; }
+  /* Area konten: bar tab, webview native, bar status */
   #content { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #fff; }
-  #tabbar { height: 42px; flex: none; display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px 0; background: #dcebf8; border-bottom: 1px solid #9dbfdd; overflow-x: auto; }
-  .tab { display: flex; align-items: center; gap: 7px; background: #c3d9ee; border: 1px solid #9dbfdd; border-bottom: 0; border-radius: 8px 8px 0 0; padding: 7px 8px 7px 12px; font-size: 13px; cursor: pointer; white-space: nowrap; max-width: 220px; }
-  .tab.active { background: #fff; font-weight: 700; }
-  .tab .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
-  .tab .tname { overflow: hidden; text-overflow: ellipsis; }
-  .tab .tclose { border: 0; background: transparent; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; font-size: 13px; line-height: 1; }
-  .tab .tclose:hover { background: rgba(0,0,0,.12); }
-  #tab-add { border: 0; background: transparent; font-size: 18px; width: 30px; height: 32px; cursor: pointer; border-radius: 8px; }
-  #tab-add:hover { background: rgba(255,255,255,.6); }
-  #placeholder { flex: 1; display: flex; align-items: center; justify-content: center; color: #6d87a3; font-size: 14px; padding: 24px; text-align: center; }
-  /* Dialog + modal Antrean Otomatis. */
-  dialog { border: 0; border-radius: 10px; padding: 20px; width: 340px; background: #fff; color: #17324f; }
-  dialog::backdrop { background: rgba(10,25,40,.55); }
+  #tabbar { min-height: 35px; flex: none; display: flex; align-items: flex-end; gap: 4px; padding: 5px 8px 0; background: #dbe9f7; overflow-x: auto; overflow-y: hidden; }
+  .tab { display: flex; align-items: center; gap: 7px; background: #eaf2fb; color: #41618f; border: 1px solid #b4cce7; border-bottom: 0; border-radius: 8px 8px 0 0; padding: 6px 6px 6px 12px; font-size: 13px; cursor: pointer; white-space: nowrap; min-width: 110px; max-width: 230px; }
+  .tab.active { background: #fff; color: #1f3864; font-weight: 700; box-shadow: inset 0 3px 0 #2b579a; }
+  .tab .tname { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .tab .tmode { font-size: 10.5px; font-weight: 400; color: #6d87a3; }
+  .tab .tclose { border: 0; background: transparent; border-radius: 50%; width: 19px; height: 19px; flex: none; font-size: 13px; line-height: 1; color: inherit; }
+  .tab .tclose:hover { background: rgba(43,87,154,.15); }
+  #web-area { flex: 1; min-height: 0; background: #fff; }
+  #statusbar { height: 34px; flex: none; background: #eaf2fb; border-top: 1px solid #b4cce7; display: flex; align-items: center; gap: 10px; padding: 0 10px; white-space: nowrap; overflow: hidden; font-size: 12.5px; }
+  #status-active { font-weight: 600; max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
+  #next-file { width: 190px; flex: none; padding: 5px 8px; border: 1px solid #b4cce7; border-radius: 5px; font-size: 12.5px; }
+  #status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #41618f; }
+  #status-progress { font-weight: 700; }
+  .status-btn { border: 0; border-radius: 5px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; color: #fff; flex: none; }
+  #status-auto { background: #1e7e34; }
+  #status-pause { background: #e67e22; display: none; }
+  #status-stop { background: #c82333; display: none; }
+  #status-open-folder { background: #2b579a; }
+  body.auto-running #status-pause, body.auto-running #status-stop { display: block; }
+  /* Dialog modal */
+  dialog { border: 0; border-radius: 10px; padding: 20px; width: 360px; max-width: 96vw; max-height: 94vh; overflow-y: auto; background: #fff; color: #1f3864; }
+  dialog::backdrop { background: rgba(15,38,64,.55); }
   dialog h2 { font-size: 16px; margin-bottom: 12px; }
-  dialog input[type="text"], dialog input[type="password"] { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 9px; font-size: 14px; margin-bottom: 14px; }
-  dialog p { font-size: 12px; color: #475569; margin-bottom: 12px; line-height: 1.5; }
-  .row { display: flex; gap: 8px; }
-  .row button { flex: 1; background: #fff; color: #17324f; border: 1px solid #c9ddef; border-radius: 6px; padding: 10px 4px; font-size: 13px; cursor: pointer; }
-  #dlg-ok, #pwd-ok { background: #2f6fb2; color: #fff; font-weight: 700; }
-  #pwd-error { display: none; color: #b91c1c; font-weight: 600; }
-  #pwd-ok:disabled { opacity: .55; }
-  #auto-dlg { width: min(880px, 94vw); max-height: 90vh; overflow-y: auto; }
-  #auto-dlg h2 { font-size: 18px; }
-  .auto-rules { background: #e7f6ec; border: 1px solid #9fd3ae; border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.55; margin-bottom: 12px; }
-  .auto-folder { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; font-size: 13px; }
-  .auto-folder code { flex: 1; background: #f2f7fc; border: 1px solid #c9ddef; border-radius: 6px; padding: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .auto-controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-  .auto-controls button { border: 1px solid #c9ddef; background: #fff; color: #17324f; border-radius: 8px; padding: 11px 16px; font-size: 14px; font-weight: 700; cursor: pointer; }
-  .auto-controls button:disabled { opacity: .45; cursor: default; }
-  #auto-start { background: #1c7c3c; color: #fff; border-color: #1c7c3c; }
-  #auto-stop { background: #b91c1c; color: #fff; border-color: #b91c1c; }
-  #auto-attention { display: none; background: #fff3d6; border: 1px solid #e8c96a; border-radius: 8px; padding: 12px; margin-bottom: 10px; font-size: 13px; line-height: 1.5; }
-  #auto-attention.show { display: block; }
-  #auto-attention .row { margin-top: 10px; flex-wrap: wrap; }
-  #auto-message { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
-  #auto-log { background: #0f2438; color: #d7e9f8; border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.6; max-height: 150px; overflow-y: auto; white-space: pre-wrap; margin-bottom: 14px; }
-  #auto-dlg h3 { font-size: 14px; margin: 14px 0 8px; }
-  #auto-dlg label { display: block; font-size: 12px; color: #6d87a3; margin: 8px 0 4px; }
-  #auto-dlg textarea { width: 100%; min-height: 84px; resize: vertical; border: 1px solid #c9ddef; border-radius: 6px; padding: 9px; font-size: 13px; }
-  .qrow { display: flex; gap: 8px; }
+  dialog label.field { display: block; font-size: 12.5px; color: #41618f; margin: 10px 0 4px; }
+  dialog input[type="text"], dialog input[type="number"], dialog input[type="password"],
+  dialog input[type="datetime-local"], dialog select {
+    width: 100%; padding: 9px; border: 1px solid #b4cce7; border-radius: 6px; font-size: 13.5px; }
+  dialog p.note { font-size: 12px; color: #41618f; line-height: 1.5; margin-top: 8px; }
+  dialog .check-row { display: flex; align-items: center; gap: 7px; margin-top: 12px; font-size: 13px; }
+  .row { display: flex; gap: 8px; margin-top: 16px; }
+  .row button { flex: 1; border-radius: 6px; padding: 10px 4px; font-size: 13px; border: 1px solid #b4cce7; background: #dcebf9; color: #1f3864; }
+  .row button.primary { background: #2b579a; color: #fff; border-color: #2b579a; font-weight: 600; }
+  .row button.danger { background: #c82333; color: #fff; border-color: #c82333; font-weight: 600; }
+  .row button:disabled { opacity: .55; cursor: default; }
+  #account-activate { display: none; width: 100%; margin-top: 12px; background: #1e7e34; color: #fff; border: 0; border-radius: 6px; padding: 9px; font-size: 13px; font-weight: 600; }
+  #account-activate.show { display: block; }
+  #pwd-status { display: none; font-size: 12.5px; line-height: 1.5; margin-top: 10px; padding: 9px; border-radius: 6px; background: #eaf2fb; color: #2b579a; }
+  #pwd-status.show { display: block; }
+  #pwd-status.success { background: #e7f6ec; color: #1e7e34; }
+  #pwd-status.error { background: #fdecec; color: #c82333; }
+  #pwd-open-folder { display: none; }
+  #pwd-open-folder.show { display: block; }
+  #help-dlg { width: 440px; }
+  #help-dlg ol { padding-left: 20px; font-size: 13px; line-height: 1.65; }
+  /* Panel Antrean Otomatis: melayang di kanan, luar panel tetap ke app */
+  #queue-panel { display: none; position: fixed; right: 8px; top: 154px; width: 640px; max-width: 96vw; max-height: calc(100vh - 162px); background: #fff; border: 1px solid #b4cce7; border-radius: 10px; box-shadow: 0 10px 32px rgba(15,38,64,.28); z-index: 20; flex-direction: column; overflow: hidden; }
+  #queue-panel.show { display: flex; }
+  #queue-panel header { flex: none; padding: 14px 16px 10px; border-bottom: 1px solid #b4cce7; background: #f3f8fd; }
+  #queue-panel header h2 { font-size: 16px; }
+  #queue-body { flex: 1; overflow-y: auto; padding: 12px 16px; }
+  #queue-footer { flex: none; display: flex; gap: 8px; padding: 12px 16px; border-top: 1px solid #b4cce7; background: #f3f8fd; }
+  #queue-footer button { flex: 1; border-radius: 6px; padding: 10px 4px; font-size: 13px; border: 1px solid #b4cce7; background: #fff; color: #1f3864; font-weight: 600; }
+  #queue-footer button:disabled { opacity: .5; cursor: default; }
+  #queue-start { background: #2b579a !important; color: #fff !important; border-color: #2b579a !important; }
+  #queue-body label.field { display: block; font-size: 12.5px; color: #41618f; margin: 12px 0 4px; }
+  #queue-body label.field:first-child { margin-top: 0; }
+  #queue-prompts { width: 100%; height: 66px; resize: vertical; border: 1px solid #b4cce7; border-radius: 6px; padding: 9px; font-size: 13px; font-family: inherit; }
+  .qrow { display: flex; gap: 10px; }
   .qrow > div { flex: 1; }
-  .qrow input { margin-bottom: 0 !important; }
-  #add-jobs { width: 100%; margin-top: 10px; background: #2f6fb2; color: #fff; border: 0; border-radius: 8px; padding: 11px; font-size: 14px; font-weight: 700; cursor: pointer; }
-  .job { background: #fff; border: 1px solid #c9ddef; border-radius: 6px; padding: 10px; margin-bottom: 8px; }
-  .job.next { border-color: #1c7c3c; box-shadow: 0 0 0 2px #cdeeda; }
-  .job.done { opacity: .55; }
-  .job b { font-size: 13px; display: block; }
-  .job .prompt { font-size: 13px; background: #f7fbff; border: 1px solid #c9ddef; border-radius: 4px; padding: 9px; white-space: pre-wrap; word-break: break-word; margin: 6px 0; max-height: 72px; overflow: hidden; }
-  .job .file { font-size: 11px; color: #245a91; word-break: break-all; }
-  .job .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-  .job .actions button { flex: 1; background: #fff; color: #17324f; border: 1px solid #c9ddef; border-radius: 4px; padding: 8px 4px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
-  .job.next .actions button.copy { background: #1c7c3c; color: #fff; border-color: #1c7c3c; }
-  #clear-done { width: 100%; background: #fff; color: #17324f; border: 1px solid #c9ddef; border-radius: 6px; padding: 9px; font-size: 12px; cursor: pointer; }
+  .qrow input { width: 100%; padding: 9px; border: 1px solid #b4cce7; border-radius: 6px; font-size: 13px; }
+  #queue-accounts { max-height: 76px; overflow-y: auto; border: 1px solid #b4cce7; border-radius: 6px; padding: 6px 10px; }
+  .queue-account { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; }
+  .queue-account.disabled { opacity: .58; filter: grayscale(1); }
+  .queue-account .qmode { color: #41618f; font-size: 12px; }
+  .queue-account .qcredit { color: #c82333; font-size: 12px; }
+  .queue-folder { display: flex; gap: 8px; align-items: center; }
+  .queue-folder code { flex: 1; background: #f3f8fd; border: 1px solid #b4cce7; border-radius: 6px; padding: 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue-folder button { background: #fff; border: 1px solid #b4cce7; border-radius: 6px; padding: 8px 12px; font-size: 12.5px; color: #1f3864; }
+  #queue-note { font-size: 12px; color: #41618f; line-height: 1.55; margin-top: 10px; }
+  #queue-preview { font-size: 12.5px; font-weight: 600; margin-top: 10px; }
+  #queue-progress-box { background: #eaf2fb; border-radius: 8px; padding: 10px 12px; margin-top: 12px; font-size: 12.5px; line-height: 1.55; }
+  #queue-progress-title { font-weight: 700; }
+  #queue-progress-bar-wrap { background: #c9daf0; height: 10px; border-radius: 99px; overflow: hidden; margin: 7px 0; }
+  #queue-progress-bar { height: 100%; width: 0; background: #1e7e34; transition: width .25s; }
+  #queue-scenes { max-height: 96px; overflow-y: auto; margin-top: 8px; }
+  .scene-row { padding: 5px 0; border-top: 1px solid #c9daf0; font-size: 12px; line-height: 1.45; }
+  .scene-row b { font-size: 12.5px; }
+  .scene-row .snippet { color: #41618f; }
 </style>
 </head>
 <body>
+<header id="titlebar">
+  <span class="app-name">Flow Helper Desktop</span>
+  <span class="app-version" id="version"></span>
+  <span class="credit">created by <a href="https://facebook.com/clayfit" id="credit-link">clayfit</a></span>
+</header>
+<nav id="ribbon-tabs">
+  <button class="ribbon-tab active" data-panel="akun">Akun</button>
+  <button class="ribbon-tab" data-panel="sesi">Sesi</button>
+  <button class="ribbon-tab" data-panel="bantuan">Bantuan</button>
+</nav>
 <div id="ribbon">
-  <div class="brand">
-    <img class="logo" src="../build/icon.png" alt="Flow Helper">
-    <div><h1>Flow Helper</h1><p>Banyak akun, tab terpisah</p></div>
+  <div class="ribbon-panel active" id="panel-akun">
+    <button class="rbtn" id="add"><span class="ico">＋</span>Tambah akun</button>
+    <button class="rbtn" id="next-account"><span class="ico">⇥</span>Akun berikutnya</button>
+    <button class="rbtn" id="open-mode"><span class="ico">▶</span><span id="open-mode-label">Buka Flow</span></button>
+    <button class="rbtn" id="generate-auto"><span class="ico">▶</span>Generate otomatis</button>
+    <button class="rbtn wide" id="reset-all" title="Reset / Aktifkan Semua: aktifkan semua akun, bersihkan centang kredit habis, jatah antrean mulai dari nol"><span class="ico">↺</span>Reset / Aktifkan Semua</button>
+    <button class="rbtn" id="pick-folder"><span class="ico">📁</span>Folder hasil unduhan</button>
   </div>
-  <div class="group">
-    <div class="buttons">
-      <button class="rbtn" id="add" title="Tambah akun Google"><span class="ico">＋</span>Tambah</button>
-      <button class="rbtn" id="rename-active" title="Ganti nama akun aktif"><span class="ico">✎</span>Nama</button>
-      <button class="rbtn" id="remove-active" title="Hapus akun aktif dan data loginnya"><span class="ico">🗑</span>Hapus</button>
-      <button class="rbtn" id="svc-flow" title="Buka Flow untuk akun aktif"><span class="ico">▶</span>Flow</button>
-      <button class="rbtn" id="svc-gemini" title="Buka Gemini untuk akun aktif"><span class="ico">✦</span>Gemini</button>
+  <div class="ribbon-panel" id="panel-sesi">
+    <span class="ribbon-caption">Sesi login (file seperti kunci akun)</span>
+    <button class="rbtn" id="backup"><span class="ico">💾</span>Backup Sesi</button>
+    <button class="rbtn" id="restore"><span class="ico">↩</span>Restore .mmabak</button>
+  </div>
+  <div class="ribbon-panel" id="panel-bantuan">
+    <button class="rbtn" id="check-update"><span class="ico">⟳</span>Cek update</button>
+    <button class="rbtn" id="help"><span class="ico">?</span>Cara pakai</button>
+    <div id="update-status-wrap">
+      <span id="update-status"></span>
+      <button id="install-update">Unduh &amp; pasang</button>
     </div>
-    <div class="glabel">Akun</div>
   </div>
-  <div class="group">
-    <div class="buttons">
-      <button class="rbtn" id="backup" title="Simpan semua akun dan sesi login ke file .mmabak terenkripsi password"><span class="ico">⤓</span>Backup</button>
-      <button class="rbtn" id="restore" title="Pulihkan akun dan sesi login dari file .mmabak"><span class="ico">⤒</span>Restore</button>
-      <button class="rbtn" id="credit-out" title="Tandai kredit akun aktif habis dan isi tanggal resetnya"><span class="ico">⛔</span>Kredit habis</button>
-      <button class="rbtn" id="credit-reset-count" title="Nolkan hitungan generate dan hapus catatan kredit habis akun aktif"><span class="ico">↺</span>Reset</button>
-    </div>
-    <div class="glabel">Sesi</div>
-  </div>
-  <div class="group">
-    <div class="buttons">
-      <button class="rbtn" id="home" title="Kembali ke halaman Flow/Gemini"><span class="ico">⌂</span>Beranda</button>
-      <button class="rbtn" id="reload" title="Muat ulang tab aktif"><span class="ico">↻</span>Muat ulang</button>
-      <button class="rbtn" id="external" title="Buka halaman ini di browser"><span class="ico">↗</span>Browser</button>
-      <button class="rbtn" id="check-update" title="Cek versi baru di GitHub"><span class="ico">⬆</span>Update</button>
-    </div>
-    <div class="glabel">Bantuan</div>
-  </div>
-  <button id="auto-open" title="Buka panel Antrean Otomatis">🤖 Antrean Otomatis</button>
 </div>
 <div id="main">
   <aside id="sidebar">
-    <div id="sidebar-head"><b>Akun Google</b>
-      <button id="toggle-sidebar" title="Minimize sidebar jadi ikon saja" aria-label="Minimize sidebar">«</button>
-    </div>
-    <div id="summary">Memuat…</div>
-    <div id="credit-row"></div>
-    <div id="auto-strip"></div>
-    <div id="update-banner">
-      <b id="update-title">Versi baru tersedia</b>
-      <span id="update-text"></span>
-      <div id="update-progress-wrap"><div id="update-progress"></div></div>
-      <span id="update-percent"></span>
-      <button id="start-update" class="update-btn">⬆ Update Sekarang</button>
-      <button id="restart-update" class="update-btn">↻ Restart Sekarang</button>
-      <button id="later-update" class="update-btn">Nanti Saja</button>
+    <div id="sidebar-head"><b>AKUN FLOW / GEMINI</b>
+      <button id="toggle-sidebar" title="Minimize panel akun (Ctrl+B)" aria-label="Minimize panel akun (Ctrl+B)">◀</button>
     </div>
     <div id="list"></div>
-    <footer>
-      <div class="credit" id="backup-status"></div>
-      <div class="credit" id="update-status"></div>
-      <div class="credit">Created by <a href="https://facebook.com/clayfit" target="_blank" rel="noreferrer">ClayFit</a> · <span id="version"></span></div>
-    </footer>
+    <div id="sidebar-folder"></div>
   </aside>
   <section id="content">
     <div id="tabbar"></div>
-    <div id="placeholder">Pilih akun di kiri untuk membuka tabnya.<br>Tiap akun punya sesi login terpisah dan tetap tersimpan.</div>
+    <div id="web-area"></div>
+    <div id="statusbar">
+      <span id="status-active"></span>
+      <input id="next-file" type="text" placeholder="Nama file berikutnya" title="Nama file berikutnya (boleh kosong, ekstensi ditambah otomatis)">
+      <span id="status-text"></span>
+      <span id="status-progress"></span>
+      <button class="status-btn" id="status-auto" title="Buka panel Antrean Otomatis">▶ Otomatis</button>
+      <button class="status-btn" id="status-pause">⏸ Pause</button>
+      <button class="status-btn" id="status-stop">■ Stop</button>
+      <button class="status-btn" id="status-open-folder" title="Buka folder hasil unduhan">📂 Buka folder</button>
+    </div>
   </section>
 </div>
 
-<dialog id="auto-dlg">
-  <h2>🤖 Antrean Otomatis</h2>
-  <div class="auto-rules">
-    Aplikasi membuka tab tiap akun, menempel prompt, mengklik <b>Generate sekali</b>,
-    menunggu hasil, lalu <b>download otomatis sekali hanya bila tombol hasilnya jelas</b>
-    (tepat satu yang baru). Hasil disimpan ke folder hasil dengan <b>nama scene</b>.
-    Maks <b>2 sukses per akun</b> per jalan, jeda <b>10 detik</b> antar job.
-    Kredit habis → pindah akun. Login/captcha/download tidak jelas → berhenti minta bantuan, tidak asal klik.
-  </div>
-  <div class="auto-folder">
-    <span>Folder hasil:</span>
-    <code id="auto-folder">belum dipilih</code>
-    <button class="rbtn" id="auto-pick-folder">📁 Pilih folder</button>
-  </div>
-  <div class="auto-controls">
-    <button id="auto-start">▶ Mulai</button>
-    <button id="auto-pause">⏸ Pause</button>
-    <button id="auto-resume">▶ Lanjut</button>
-    <button id="auto-stop">⏹ Stop</button>
-    <button id="auto-reset">↺ Reset</button>
-    <button id="auto-view-page">👁 Lihat halaman</button>
-    <button id="auto-close">Tutup</button>
-  </div>
-  <div id="auto-attention">
-    <b>Perlu bantuan:</b> <span id="auto-attention-text"></span>
-    <div class="row">
-      <button id="auto-att-resume">Sudah saya tangani, lanjut</button>
-      <button id="auto-att-done">✓ Tandai selesai &amp; lanjut</button>
-      <button id="auto-att-skip">Lewati job ini</button>
+<section id="queue-panel" aria-label="Antrean Otomatis">
+  <header><h2>Antrean Otomatis</h2></header>
+  <div id="queue-body">
+    <label class="field" for="queue-prompts">Semua prompt (pisahkan tiap scene dengan baris ---)</label>
+    <textarea id="queue-prompts" placeholder="Scene 1: prompt scene pertama&#10;---&#10;Scene 2: prompt scene kedua"></textarea>
+    <div class="qrow">
+      <div>
+        <label class="field" for="queue-prefix">Awalan nama file</label>
+        <input id="queue-prefix" type="text" value="scene-">
+      </div>
+      <div>
+        <label class="field" for="queue-start-number">Nomor scene awal</label>
+        <input id="queue-start-number" type="number" min="1" value="1">
+      </div>
+    </div>
+    <label class="field">Akun yang dipakai</label>
+    <div id="queue-accounts"></div>
+    <label class="field">Folder hasil</label>
+    <div class="queue-folder">
+      <code id="queue-folder"></code>
+      <button id="queue-pick-folder">📁 Pilih folder</button>
+    </div>
+    <p id="queue-note">Buat New Project manual dulu di tab tiap akun, atur mode/model/aspect/duration, baru klik Mulai.
+      Maks 2 sukses per akun, jeda 10 detik bila scene berikutnya memakai akun yang sama.
+      Scene berikutnya lanjut setelah hasil scene sebelumnya tersimpan.</p>
+    <div id="queue-preview"></div>
+    <div id="queue-progress-box">
+      <div id="queue-progress-title">Belum ada prompt terdeteksi.</div>
+      <div id="queue-progress-detail"></div>
+      <div id="queue-progress-bar-wrap"><div id="queue-progress-bar"></div></div>
+      <div id="queue-progress-status"></div>
+      <div id="queue-scenes"></div>
     </div>
   </div>
-  <div id="auto-message"></div>
-  <div id="auto-log"></div>
-  <h3>Antrean prompt</h3>
-  <div id="queue-list"></div>
-  <button id="clear-done">Bersihkan yang selesai</button>
-  <h3>Tambah prompt</h3>
-  <div class="qrow">
-    <div><label>Judul / episode</label><input id="q-title" type="text" placeholder="mis. Episode 1"></div>
-    <div><label>Scene</label><input id="q-scene" type="text" placeholder="mis. 1"></div>
+  <div id="queue-footer">
+    <button id="queue-start">▶ Mulai</button>
+    <button id="queue-pause">⏸ Pause</button>
+    <button id="queue-stop">■ Stop</button>
+    <button id="queue-reset">↺ Reset / Aktifkan Semua</button>
+    <button id="queue-close">Tutup</button>
   </div>
-  <label>Prompt</label>
-  <textarea id="q-prompt" placeholder="Tulis prompt di sini. Tambah banyak sekaligus: pisahkan tiap prompt dengan baris ---"></textarea>
-  <label>Nama file hasil (opsional, bawaan dari scene)</label>
-  <input id="q-file" type="text" placeholder="mis. ep1-scene1.mp4">
-  <button id="add-jobs">+ Tambah ke antrean</button>
-  <p>Alur manual tetap bisa: <b>Salin prompt</b> → tempel di Flow/Gemini → Generate → download → <b>Tandai selesai</b>.</p>
+</section>
+
+<dialog id="account-dlg">
+  <h2 id="account-title">Tambah akun</h2>
+  <label class="field" for="account-name">Nama akun</label>
+  <input id="account-name" type="text" placeholder="Contoh: Akun Pro 1">
+  <label class="field" for="account-mode">Mode</label>
+  <select id="account-mode">
+    <option value="flow">Flow</option>
+    <option value="gemini">Gemini</option>
+  </select>
+  <p class="note">Akun Pro bisa memakai Gemini, akun lain memakai Flow. Pilih mode sesuai akun ini.</p>
+  <label class="field" for="account-email">Email profil (boleh kosong)</label>
+  <input id="account-email" type="text" placeholder="nama@email.com">
+  <label class="field" for="account-limit">Batas generate per akun (0 = tanpa batas)</label>
+  <input id="account-limit" type="number" min="0" value="0">
+  <label class="check-row"><input id="account-pro" type="checkbox"> Akun Pro</label>
+  <label class="field" for="account-reset">Tanggal &amp; jam reset kredit</label>
+  <input id="account-reset" type="datetime-local">
+  <button id="account-activate">Aktifkan lagi</button>
+  <p class="note" id="account-edit-note" style="display:none">Menyimpan edit selalu mereset hitungan terpakai ke 0.</p>
+  <div class="row">
+    <button id="account-cancel">Batal</button>
+    <button id="account-save" class="primary">Simpan</button>
+  </div>
 </dialog>
 
-<dialog id="dlg">
-  <h2 id="dlg-title">Tambah akun</h2>
-  <input id="dlg-input" type="text" maxlength="40" placeholder="Nama akun, mis. Akun Kerja">
+<dialog id="confirm-dlg">
+  <h2 id="confirm-title">Hapus akun?</h2>
+  <p class="note" id="confirm-text"></p>
   <div class="row">
-    <button id="dlg-cancel">Batal</button>
-    <button id="dlg-ok">Simpan</button>
+    <button id="confirm-cancel">Batal</button>
+    <button id="confirm-ok" class="danger">Hapus</button>
   </div>
 </dialog>
+
 <dialog id="pwd-dlg">
-  <h2 id="pwd-title">Backup sesi</h2>
-  <p id="pwd-text"></p>
-  <p id="pwd-error"></p>
+  <h2 id="pwd-title">Backup Sesi</h2>
+  <p class="note" id="pwd-text"></p>
+  <label class="field" for="pwd-input">Password</label>
   <input id="pwd-input" type="password" autocomplete="new-password" placeholder="Password">
-  <input id="pwd-confirm" type="password" autocomplete="new-password" placeholder="Ulangi password">
+  <div id="pwd-confirm-wrap">
+    <label class="field" for="pwd-confirm">Ulangi password</label>
+    <input id="pwd-confirm" type="password" autocomplete="new-password" placeholder="Ulangi password">
+  </div>
+  <div id="pwd-status"></div>
   <div class="row">
+    <button id="pwd-open-folder">Buka folder</button>
     <button id="pwd-cancel">Batal</button>
-    <button id="pwd-ok">Backup</button>
+    <button id="pwd-ok" class="primary">Backup</button>
   </div>
 </dialog>
+
+<dialog id="help-dlg">
+  <h2>Cara pakai</h2>
+  <ol>
+    <li>Tambah akun lewat tab Akun → ＋ Tambah akun, isi nama, mode Flow/Gemini, email, batas, dan status Pro.</li>
+    <li>Klik kartu akun untuk membuka tabnya, lalu login Google seperti biasa. Tiap akun sesinya terpisah.</li>
+    <li>Buat New Project manual di tab akun dan atur mode, model, aspect, dan duration.</li>
+    <li>Centang Pilih antrean pada akun yang akan dipakai; akun kredit habis otomatis dilewati.</li>
+    <li>Buka ▶ Generate otomatis, tulis semua prompt dipisah baris --- atau heading Scene 1, Scene 2, dan seterusnya.</li>
+    <li>Atur awalan nama file dan nomor scene awal, lalu pilih folder hasil unduhan.</li>
+    <li>Klik ▶ Mulai. Aplikasi menempel prompt, mengklik Generate sekali, menunggu hasil, lalu mengunduhnya ke folder hasil.</li>
+    <li>Maks 2 sukses per akun per jalan. Bila unduhan tidak jelas, aplikasi menunggu unduh manual dan tidak asal klik.</li>
+    <li>Gunakan Pause untuk menjeda, Stop untuk berhenti aman, dan Reset / Aktifkan Semua untuk mengaktifkan semua akun lagi.</li>
+    <li>Backup sesi berkala lewat tab Sesi → 💾 Backup Sesi. File .mmabak itu seperti kunci akun, simpan baik-baik bersama passwordnya.</li>
+  </ol>
+  <div class="row"><button id="help-close" class="primary">Tutup</button></div>
+</dialog>
+
+<dialog id="update-dlg">
+  <h2>Update terpasang</h2>
+  <p class="note" id="update-dlg-text">Update sudah terpasang. Restart sekarang untuk memakainya. Akun, sesi login, dan data tidak hilang.</p>
+  <div class="row">
+    <button id="update-later">Nanti</button>
+    <button id="update-restart" class="primary">Restart sekarang</button>
+  </div>
+</dialog>
+
 <script src="app.js"></script>
 </body>
 </html>

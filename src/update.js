@@ -79,6 +79,14 @@ function safeFileName(name, version) {
   return 'Flow-Helper-' + (version || 'baru') + '.AppImage';
 }
 
+// Ukuran update untuk status Bantuan, mis. "123 KB" / "1,2 MB".
+function formatSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
+}
+
 function progressPercent(received, total) {
   if (!total || total <= 0) return null;
   return Math.max(0, Math.min(100, Math.floor((received / total) * 100)));
@@ -213,6 +221,7 @@ function updateFromCommit(commit, remoteVersion, currentVersion, installedCommit
   return {
     kind: 'source',
     version,
+    size: Number.isFinite(commit.size) && commit.size > 0 ? commit.size : null,
     commit: sha,
     shortCommit: sha.slice(0, 7),
     name: 'v' + version + ' (' + sha.slice(0, 7) + ')',
@@ -232,7 +241,16 @@ async function checkForSourceUpdate(currentVersion, installedCommit, fetchers) {
       remoteVersion = pkg && pkg.version;
     } catch (_) { remoteVersion = null; } // versi tidak terbaca: commit tetap penentu
   }
-  return updateFromCommit(commit, remoteVersion, currentVersion, installedCommit);
+  const info = updateFromCommit(commit, remoteVersion, currentVersion, installedCommit);
+  if (info && !info.size) {
+    // Ukuran unduhan sumber untuk status "ada update n KB"; gagal baca
+    // pohon repo tidak membatalkan deteksi update.
+    try {
+      const tree = await getJson(TREE_API + commit.sha + '?recursive=1');
+      info.size = planSourceFiles(tree).totalBytes || null;
+    } catch (_) { info.size = null; }
+  }
+  return info;
 }
 
 // Path file repo yang aman ditulis ke folder aplikasi.
@@ -385,7 +403,7 @@ function relaunchArgs(argv, appDir, hasNoSandbox) {
 module.exports = {
   REPO, BRANCH, RELEASES_API, RELEASES_PAGE, COMMIT_API, COMMIT_MARKER, FILES_MARKER,
   parseVersion, isNewer, pickAsset, updateFromRelease,
-  checkForUpdate, safeFileName, progressPercent, installPlan, downloadFile,
+  checkForUpdate, safeFileName, progressPercent, installPlan, downloadFile, formatSize,
   fetchJson, fetchText, updateFromCommit, checkForSourceUpdate,
   isSafeRepoPath, planSourceFiles, rawFileUrl,
   readInstalledCommit, readInstalledFiles, applySourceUpdate, relaunchArgs

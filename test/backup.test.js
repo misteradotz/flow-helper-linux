@@ -5,7 +5,8 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const {
   MAGIC, encryptBackup, decryptBackup, buildPayload, sanitizePayload,
-  electronCookieToBackup, cookieToSetDetails, planRestore
+  electronCookieToBackup, cookieToSetDetails, planRestore,
+  backupFileName, ensureMmabakExtension
 } = require('../src/backup');
 
 const PASSWORD = 'password-dummy-123';
@@ -205,4 +206,58 @@ test('buildPayload dari akun aplikasi mempertahankan profil dan cookie', () => {
   // Hasil build bisa langsung dienkripsi dan direstore lagi.
   const { payload: restored } = decryptBackup(encryptBackup(payload, PASSWORD), PASSWORD);
   assert.strictEqual(restored.profiles[0].name, 'Dummy X');
+});
+
+test('profil Desktop utuh lewat backup: mode/email/limit/used/pro/antrean/reset', () => {
+  const payload = buildPayload([{
+    account: {
+      id: 'akun-pro', name: 'Pro Gemini', mode: 'gemini', email: 'pro@contoh.id',
+      limit: 10, used: 3, disabled: true, queueSelected: false, queueUsed: 1,
+      queueExhausted: false, pro: true, creditResetAt: '2027-01-02T08:00',
+      color: '#2563eb', avatar: null
+    },
+    cookies: []
+  }], '1.0.15');
+  const { payload: restored } = decryptBackup(encryptBackup(payload, PASSWORD), PASSWORD);
+  const profile = restored.profiles[0];
+  assert.strictEqual(profile.mode, 'gemini');
+  assert.strictEqual(profile.email, 'pro@contoh.id');
+  assert.strictEqual(profile.limit, 10);
+  assert.strictEqual(profile.used, 3);
+  assert.strictEqual(profile.pro, true);
+  assert.strictEqual(profile.creditResetAt, '2027-01-02T08:00');
+  const entries = planRestore(restored, []);
+  assert.strictEqual(entries[0].account.mode, 'gemini');
+  assert.strictEqual(entries[0].account.used, 3);
+  assert.strictEqual(entries[0].account.disabled, true);
+});
+
+test('nama file backup Desktop dan ekstensi ditambah bila hilang', () => {
+  assert.strictEqual(backupFileName(new Date(2027, 0, 1)),
+    'flow-helper-session-backup-2027-01-01.mmabak');
+  assert.strictEqual(ensureMmabakExtension('/tmp/backup'), '/tmp/backup.mmabak');
+  assert.strictEqual(ensureMmabakExtension('/tmp/backup.mbackup'), '/tmp/backup.mbackup');
+});
+
+test('error restore spesifik: Muse Multi, Android, JSON Chromebook, versi, kolom rusak', () => {
+  assert.throws(() => decryptBackup(JSON.stringify({ app: 'muse-multi-akun', salt: 'x', data: 'y' }), PASSWORD),
+    /Muse Multi Akun/);
+  assert.throws(() => decryptBackup(JSON.stringify({ platform: 'android', salt: 'x', data: 'y' }), PASSWORD),
+    /backup Android/);
+  assert.throws(() => decryptBackup(JSON.stringify({ accounts: [{ id: 'a' }] }), PASSWORD),
+    /JSON akun Chromebook/);
+  assert.throws(() => decryptBackup(JSON.stringify({ magic: 'LAIN', salt: 'x', data: 'y' }), PASSWORD),
+    /bukan backup Flow Helper/);
+  const envelope = JSON.parse(encryptBackup(dummyPayload(), PASSWORD));
+  assert.throws(() => decryptBackup(JSON.stringify({ ...envelope, version: 99 }), PASSWORD),
+    /Versi format backup 99 belum didukung/);
+  assert.throws(() => decryptBackup(JSON.stringify({ ...envelope, salt: '!!!' }), PASSWORD),
+    /kolom salt bukan base64/);
+  const noTag = { ...envelope };
+  delete noTag.tag;
+  assert.throws(() => decryptBackup(JSON.stringify(noTag), PASSWORD), /kolom tag hilang/);
+  assert.throws(() => decryptBackup(JSON.stringify({ ...envelope, iv: 'AA==' }), PASSWORD),
+    /kolom iv kosong atau terlalu pendek/);
+  assert.throws(() => decryptBackup(JSON.stringify({ ...envelope, data: '!!!' }), PASSWORD),
+    /kolom data bukan base64/);
 });
