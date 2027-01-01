@@ -1,16 +1,19 @@
 'use strict';
 
-// Tata letak jendela (Desktop v1.0.15): titlebar gradasi, tab ribbon
-// Akun/Sesi/Bantuan, ribbon, lalu sidebar akun 270px (minimize jadi rail
-// avatar 56px) di kiri dan bar tab + webview + bar status di kanan.
-const TITLEBAR_HEIGHT = 40;
-const RIBBON_TABS_HEIGHT = 30;
-const RIBBON_HEIGHT = 76;
-const HEADER_HEIGHT = TITLEBAR_HEIGHT + RIBBON_TABS_HEIGHT + RIBBON_HEIGHT;
-const TABBAR_HEIGHT = 35;
-const STATUSBAR_HEIGHT = 34;
-const SIDEBAR_EXPANDED_WIDTH = 270;
-const SIDEBAR_COLLAPSED_WIDTH = 56;
+// Tata letak nyaman Flow Helper Linux: titlebar, satu toolbar lega,
+// sidebar akun 280px (minimize rail 60px), bar tab, area web, status.
+// Bounds utama berasal dari rect #web-area yang diukur renderer, jadi
+// WebContentsView native tidak menutupi tombol aplikasi. Fungsi di
+// sini adalah fallback sebelum ukuran renderer pertama diterima.
+const TITLEBAR_HEIGHT = 48;
+const TOOLBAR_HEIGHT = 64;
+const RIBBON_TABS_HEIGHT = 0;
+const RIBBON_HEIGHT = TOOLBAR_HEIGHT;
+const HEADER_HEIGHT = TITLEBAR_HEIGHT + TOOLBAR_HEIGHT;
+const TABBAR_HEIGHT = 42;
+const STATUSBAR_HEIGHT = 44;
+const SIDEBAR_EXPANDED_WIDTH = 280;
+const SIDEBAR_COLLAPSED_WIDTH = 60;
 const QUEUE_PANEL_WIDTH = 640;
 
 function sidebarWidth(collapsed) {
@@ -20,11 +23,6 @@ function normalizeSidebarCollapsed(value) {
   return value === true;
 }
 
-// Bounds webview akun aktif. Dialog modal menyembunyikan webview (0x0).
-// Panel antrean tidak menyembunyikan webview: panel melayang di kanan
-// dan webview menyusut ke sisanya supaya halaman + aplikasi di luar
-// panel tetap terlihat dan bisa diklik (webview Linux adalah tampilan
-// native, tidak bisa ditimpa modal renderer seperti webview tag).
 function contentBounds(input) {
   const width = Math.max(0, Number(input && input.width) || 0);
   const height = Math.max(0, Number(input && input.height) || 0);
@@ -43,9 +41,22 @@ function contentBounds(input) {
   };
 }
 
+// Rect dari renderer tidak dipercaya mentah: bulatkan dan jepit ke
+// area jendela. Rect kosong berarti webview disembunyikan sementara.
+function sanitizeWebBounds(bounds, windowWidth, windowHeight) {
+  if (!bounds || typeof bounds !== 'object') return null;
+  const maxW = Math.max(0, Math.floor(Number(windowWidth) || 0));
+  const maxH = Math.max(0, Math.floor(Number(windowHeight) || 0));
+  const x = Math.min(maxW, Math.max(0, Math.round(Number(bounds.x) || 0)));
+  const y = Math.min(maxH, Math.max(0, Math.round(Number(bounds.y) || 0)));
+  const width = Math.min(maxW - x, Math.max(0, Math.round(Number(bounds.width) || 0)));
+  const height = Math.min(maxH - y, Math.max(0, Math.round(Number(bounds.height) || 0)));
+  return { x, y, width, height };
+}
+
 module.exports = {
-  TITLEBAR_HEIGHT, RIBBON_TABS_HEIGHT, RIBBON_HEIGHT, HEADER_HEIGHT,
-  TABBAR_HEIGHT, STATUSBAR_HEIGHT,
+  TITLEBAR_HEIGHT, TOOLBAR_HEIGHT, RIBBON_TABS_HEIGHT, RIBBON_HEIGHT,
+  HEADER_HEIGHT, TABBAR_HEIGHT, STATUSBAR_HEIGHT,
   SIDEBAR_EXPANDED_WIDTH, SIDEBAR_COLLAPSED_WIDTH, QUEUE_PANEL_WIDTH,
-  sidebarWidth, normalizeSidebarCollapsed, contentBounds
+  sidebarWidth, normalizeSidebarCollapsed, contentBounds, sanitizeWebBounds
 };

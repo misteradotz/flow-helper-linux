@@ -20,7 +20,7 @@ const { checkForUpdate, checkForSourceUpdate, applySourceUpdate, readInstalledCo
 const { execFile } = require('child_process');
 const { encryptBackup, decryptBackup, buildPayload, cookieToSetDetails, planRestore,
   backupFileName, ensureMmabakExtension } = require('./backup');
-const { normalizeSidebarCollapsed, contentBounds } = require('./sidebar');
+const { normalizeSidebarCollapsed, contentBounds, sanitizeWebBounds } = require('./sidebar');
 const { sanitizeTabIds, openTab, closeTab, canCloseTab } = require('./tabs');
 const { migrateUserData } = require('./userdata');
 const { persistentDetails } = require('./session-persist');
@@ -38,6 +38,7 @@ let lastDownload = null;
 let sidebarCollapsed = false;
 let overlayOpen = false;
 let queueOpen = false;
+let measuredWebBounds = null;
 let statusText = '';
 let statusProgress = '';
 let pendingUpdate = null;
@@ -129,7 +130,7 @@ function setStatus(text, progress) {
 function layout() {
   if (!win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
-  const bounds = contentBounds({
+  const bounds = sanitizeWebBounds(measuredWebBounds, w, h) || contentBounds({
     width: w, height: h, sidebarCollapsed, overlay: overlayOpen, queueOpen
   });
   for (const [id, view] of views) {
@@ -286,7 +287,7 @@ function getOrCreateView(account) {
   view.webContents.loadURL(accountUrl(account));
   return view;
 }
-function activate(id, reload) {
+function activate(id, reload, focusView) {
   const account = accounts.find(a => a.id === id);
   if (!account) return publicState();
   activeId = id;
@@ -297,7 +298,9 @@ function activate(id, reload) {
   const view = getOrCreateView(account);
   if (reload) view.webContents.loadURL(accountUrl(account));
   layout();
-  if (!overlayOpen) view.webContents.focus();
+  // Startup tidak mencuri fokus dari toolbar aplikasi. Klik akun/tab
+  // tetap memfokuskan halaman seperti sebelumnya.
+  if (!overlayOpen && focusView !== false) view.webContents.focus();
   pushState();
   return publicState();
 }
@@ -324,20 +327,34 @@ function closeAccountTab(id) {
 function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 860,
-    title: 'Flow Helper Desktop',
+    title: 'Flow Helper', 
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     autoHideMenuBar: true,
-    backgroundColor: '#f3f8fd',
+    backgroundColor: '#f7fbff',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true
     }
   });
   wireShortcut(win.webContents);
+  win.webContents.on('preload-error', (_e, preloadPath, err) => {
+    console.error('Preload gagal:', preloadPath, err);
+    setStatus('Tombol aplikasi gagal dimuat: ' + err.message +
+      '. Tutup lalu buka lagi Flow Helper; bila tetap, update aplikasi.');
+  });
+  win.webContents.on('console-message', (_e, level, message) => {
+    if (level >= 3) console.error('Renderer:', message);
+  });
+  win.webContents.on('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) setStatus('Tampilan aplikasi gagal dimuat: ' + desc);
+  });
   win.loadFile(path.join(__dirname, 'index.html'));
   win.on('resize', layout);
   win.webContents.once('did-finish-load', () => {
-    activate(activeId);
+    overlayOpen = false;
+    queueOpen = false;
+    layout();
+    activate(activeId, false, false);
     runUpdateCheck(false);
   });
   win.on('closed', () => { win = null; });
@@ -1005,6 +1022,11 @@ ipcMain.handle('set-overlay', (_e, open) => {
 });
 ipcMain.handle('set-queue-open', (_e, open) => {
   queueOpen = open === true;
+  layout();
+  return publicState();
+});
+ipcMain.handle('set-web-bounds', (_e, bounds) => {
+  measuredWebBounds = bounds && typeof bounds === 'object' ? bounds : null;
   layout();
   return publicState();
 });

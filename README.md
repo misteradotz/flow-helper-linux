@@ -1,19 +1,19 @@
 # Flow Helper — Linux (Electron)
 
 Antrean prompt Flow/Gemini dengan banyak akun Google dalam satu aplikasi,
-untuk Chromebook lewat Linux (Crostini). Tampilan dan fitur disamakan
-dengan Flow Helper Desktop v1.0.15. Created by [ClayFit](https://facebook.com/clayfit).
+untuk Chromebook lewat Linux (Crostini). Fitur disamakan dengan Flow Helper Desktop v1.0.15,
+dengan tampilan toolbar lega yang nyaman di Chromebook. Created by [ClayFit](https://facebook.com/clayfit).
 
 ## Fitur
 
-- **Titlebar + ribbon Akun / Sesi / Bantuan** — tambah akun, akun
-  berikutnya, buka Flow/Gemini akun aktif, generate otomatis,
-  Reset / Aktifkan Semua, folder hasil unduhan; backup/restore sesi;
-  cek update dan cara pakai.
-- **Sidebar akun 270px** — kartu akun urut Pro Flow, Pro Gemini, lalu
+- **Satu toolbar lega** — tambah akun, akun berikutnya, buka
+  Flow/Gemini akun aktif, generate otomatis, Reset / Aktifkan Semua,
+  folder hasil unduhan, backup/restore sesi, cara pakai, dan
+  **Cek update** selalu terlihat (tidak disembunyikan tab menu).
+- **Sidebar akun 280px** — kartu akun urut Pro Flow, Pro Gemini, lalu
   Free (abjad angka). Tiap kartu: nama, mode • Pro/Free, email,
   terpakai/batas, centang Kredit habis, centang Pilih antrean, Edit,
-  Hapus. Minimize jadi rail avatar 56px dengan tombol ◀/▶ atau
+  Hapus. Minimize jadi rail avatar 60px dengan tombol ◀/▶ atau
   Ctrl/Cmd+B (satu-satunya shortcut); pilihan tersimpan.
 - **Tab per akun** — urutan tab dipulihkan, webview tab lain tetap hidup
   tersembunyi, × menutup tab saja (profil dan sesi tetap tersimpan).
@@ -49,8 +49,8 @@ dengan Flow Helper Desktop v1.0.15. Created by [ClayFit](https://facebook.com/cl
   nama bawaan `flow-helper-session-backup-YYYY-MM-DD.mmabak`. Restore
   menerima `.mmabak`/`.mbackup`, akun id sama diperbarui dan webview-nya
   dimuat ulang. File ini seperti kunci akun.
-- **Update cukup klik** — status di ribbon Bantuan; bila ada update,
-  tampil ukurannya dan tombol **Unduh & pasang**. Terpasang dari folder
+- **Update cukup klik** — klik **⟳ Cek update** di toolbar kanan;
+  bila ada update, tampil ukurannya dan tombol **Unduh & pasang update**. Terpasang dari folder
   di Chromebook: file terbaru branch `main` repo `flow-helper-linux`
   diunduh dan dipasang sendiri, lalu dialog **Update terpasang** →
   Restart sekarang/Nanti. Terpasang sebagai AppImage/.deb: update lewat
@@ -79,7 +79,7 @@ Jalankan manual dari folder sumber juga bisa: `npm install` lalu `npm start`.
 ## Cara pakai
 
 1. Buka aplikasi, **Akun 1** (Flow) langsung tampil. Login Google.
-2. Tab **Akun → ＋ Tambah akun** untuk akun berikutnya; klik kartu/tab
+2. Toolbar **＋ Tambah akun** untuk akun berikutnya; klik kartu/tab
    untuk pindah, × pada tab untuk menutup tabnya saja.
 3. Di tab tiap akun buat **New Project** manual dan atur mode, model,
    aspect, duration. Centang **Pilih antrean** pada akun yang dipakai.
@@ -90,7 +90,7 @@ Jalankan manual dari folder sumber juga bisa: `npm install` lalu `npm start`.
    manual, download hasil yang benar dari tab akun itu.
 6. Kredit habis: centang **Kredit habis** di kartu (atau terdeteksi
    otomatis). **↺ Reset / Aktifkan Semua** mengaktifkan semua lagi.
-7. Tab **Sesi → 💾 Backup Sesi** berkala; **↩ Restore .mmabak** untuk
+7. Toolbar **💾 Backup Sesi** berkala; **↩ Restore .mmabak** untuk
    memulihkan akun + sesi.
 
 ## Build installer Linux (AppImage + deb)
@@ -108,4 +108,34 @@ npm test
 Menguji akun/urutan/kapasitas/reset, parser + pratinjau antrean,
 otomatisasi (skor, probe download, nama scene, jeda), tab, layout
 sidebar/panel, backup/restore `.mmabak` (data dummy), sesi persisten,
-update, installer shortcut, dan kesamaan UI Desktop secara statis.
+update, installer shortcut, dan toolbar/dialog/bounds webview, dan klik tombol utama renderer.
+
+
+## Cara update
+
+Normalnya cukup dari aplikasi:
+
+1. Klik **⟳ Cek update** di toolbar kanan atas.
+2. Bila muncul **Unduh & pasang update**, klik tombol itu dan tunggu
+   progress selesai.
+3. Klik **Restart sekarang**. Akun dan sesi login tidak hilang.
+
+Bila versi lama tombolnya tidak bisa diklik sama sekali, ambil perbaikan
+sekali lewat Terminal, sesudah itu update berikutnya cukup klik tombol:
+
+```bash
+cd ~/flow-helper-linux
+git pull
+bash install.sh
+```
+
+Bila folder itu bukan repo git (`fatal: not a git repository`), clone
+ulang ke folder yang sama setelah memindahkan folder lama:
+
+```bash
+cd ~
+mv ~/flow-helper-linux ~/flow-helper-linux-lama
+git clone https://github.com/misteradotz/flow-helper-linux.git ~/flow-helper-linux
+cd ~/flow-helper-linux
+bash install.sh
+```

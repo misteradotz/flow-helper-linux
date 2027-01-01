@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld('flowHelper', {
   closeTab: id => ipcRenderer.invoke('close-tab', id),
   setOverlay: open => ipcRenderer.invoke('set-overlay', open),
   setQueueOpen: open => ipcRenderer.invoke('set-queue-open', open),
+  setWebBounds: bounds => ipcRenderer.invoke('set-web-bounds', bounds),
   addAccount: input => ipcRenderer.invoke('add-account', input),
   editAccount: (id, input) => ipcRenderer.invoke('edit-account', id, input),
   removeAccount: id => ipcRenderer.invoke('remove-account', id),

@@ -1,6 +1,6 @@
 'use strict';
-// Pemeriksaan statis kesamaan UI Desktop v1.0.15 (tanpa Electron GUI):
-// teks, ukuran, warna kunci, dan larangan notifikasi/shortcut lain.
+// Pemeriksaan UI nyaman + klik: toolbar lega, update selalu terlihat,
+// bounds webview terukur, dialog tidak mengunci, preload sandbox aman.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -11,28 +11,33 @@ const app = read('src/app.js');
 const main = read('src/main.js');
 const preload = read('src/preload.js');
 
-test('titlebar/ribbon Desktop: gradasi, tab Akun/Sesi/Bantuan, tombol dan caption', () => {
-  assert.match(html, /linear-gradient\(90deg, #2b579a, #1f4e79\)/);
+test('toolbar lega: semua fitur terlihat, update tidak disembunyikan tab', () => {
+  assert.match(html, /linear-gradient\(90deg,#2b579a,#1f4e79\)/);
   assert.match(html, /Flow Helper Desktop/);
   assert.match(html, /created by <a href="https:\/\/facebook\.com\/clayfit"/);
-  for (const label of ['Akun', 'Sesi', 'Bantuan', 'Tambah akun', 'Akun berikutnya',
-    'Generate otomatis', 'Reset / Aktifkan Semua', 'Folder hasil unduhan',
-    'Sesi login (file seperti kunci akun)', 'Backup Sesi', 'Restore .mmabak',
-    'Cek update', 'Cara pakai', 'Unduh &amp; pasang']) {
+  assert.ok(!html.includes('ribbon-tab'), 'tab ribbon kecil sudah dihapus');
+  assert.ok(html.includes('id="toolbar"'));
+  for (const label of ['Tambah akun', 'Akun berikutnya', 'Generate otomatis',
+    'Reset / Aktifkan Semua', 'Folder hasil unduhan', 'Backup Sesi',
+    'Restore .mmabak', 'Cek update', 'Cara pakai', 'Unduh &amp; pasang update']) {
     assert.ok(html.includes(label), label);
   }
-  assert.match(html, /\.rbtn \{[^}]*width: 58px; height: 58px/);
-  assert.match(html, /#update-status-wrap \{[^}]*max-width: 340px/);
+  assert.match(html, /\.rbtn \{ min-height:44px/);
+  assert.match(html, /#toolbar \{ min-height:64px/);
+  assert.match(html, /#update-status \{ max-width:300px/);
+  // Tombol update berada di toolbar yang sama, bukan panel tersembunyi.
+  assert.ok(html.indexOf('id="check-update"') < html.indexOf('id="main"'));
+  assert.ok(html.indexOf('id="install-update"') < html.indexOf('id="main"'));
 });
 
 test('sidebar/tab/status: ukuran, warna, tooltip, tombol status', () => {
-  assert.match(html, /#sidebar \{ width: 270px/);
-  assert.match(html, /body\.collapsed #sidebar \{ width: 56px/);
+  assert.match(html, /#sidebar \{ width:280px/);
+  assert.match(html, /body\.collapsed #sidebar \{ width:60px/);
   assert.match(html, /AKUN FLOW \/ GEMINI/);
   assert.match(html, /Minimize panel akun \(Ctrl\+B\)/);
-  assert.match(html, /#tabbar \{ min-height: 35px/);
-  assert.match(html, /#statusbar \{ height: 34px/);
-  assert.match(html, /#next-file \{ width: 190px/);
+  assert.match(html, /#tabbar \{ min-height:42px/);
+  assert.match(html, /#statusbar \{ min-height:44px/);
+  assert.match(html, /#next-file \{ width:190px/);
   for (const label of ['▶ Otomatis', '⏸ Pause', '■ Stop', '📂 Buka folder',
     'Nama file berikutnya']) {
     assert.ok(html.includes(label), label);
@@ -53,12 +58,12 @@ test('dialog akun + panel antrean + cara pakai 10 langkah', () => {
     '📁 Pilih folder', '▶ Mulai', 'Hapus akun?']) {
     assert.ok(html.includes(label) || app.includes(label), label);
   }
-  assert.match(html, /#queue-panel \{[^}]*width: 640px; max-width: 96vw/);
-  assert.match(html, /#queue-prompts \{[^}]*height: 66px/);
-  assert.match(html, /#queue-accounts \{ max-height: 76px/);
-  assert.match(html, /#queue-scenes \{ max-height: 96px/);
-  assert.match(html, /dialog \{[^}]*width: 360px/);
-  assert.match(html, /#help-dlg \{ width: 440px/);
+  assert.match(html, /#queue-panel \{[^}]*width:640px; max-width:calc\(100vw - 16px\)/);
+  assert.match(html, /#queue-prompts \{[^}]*height:76px/);
+  assert.match(html, /#queue-accounts \{ max-height:86px/);
+  assert.match(html, /#queue-scenes \{ max-height:110px/);
+  assert.match(html, /dialog \{[^}]*width:380px/);
+  assert.match(html, /#help-dlg \{ width:460px/);
   const help = html.split('id="help-dlg"')[1].split('</dialog>')[0];
   assert.equal((help.match(/<li>/g) || []).length, 10);
 });
@@ -66,7 +71,7 @@ test('dialog akun + panel antrean + cara pakai 10 langkah', () => {
 test('jendela 1400x860 tanpa minimum, shortcut hanya Ctrl/Cmd+B, tanpa notifikasi OS', () => {
   assert.match(main, /width: 1400, height: 860/);
   assert.ok(!/minWidth|minHeight/.test(main));
-  assert.match(main, /title: 'Flow Helper Desktop'/);
+  assert.match(main, /title: 'Flow Helper'/);
   assert.match(main, /autoHideMenuBar: true/);
   assert.ok(!/new Notification|Notification\.isSupported/.test(main));
   assert.ok(!/accelerator/.test(main));
@@ -79,9 +84,29 @@ test('dialog tampil penuh di atas: webview disembunyikan, dialog di tengah', () 
   assert.match(main, /view\.setVisible\(visible\)/);
   assert.match(main, /const visible = id === activeId && !overlayOpen/);
   // Renderer menunggu overlay sebelum showModal.
-  assert.match(app, /async function showDialog\(dlg\) \{\s*await setOverlay\(true\);/);
+  assert.match(app, /async function showDialog\(dlg\) \{[\s\S]*?await setOverlay\(true\);/);
   // Reset margin global tidak lagi membuat dialog menempel di kiri.
-  assert.match(html, /dialog \{[^}]*margin: auto;/);
+  assert.match(html, /dialog \{[^}]*margin:auto;/);
+  assert.ok(html.includes('data-close-dialog="account-dlg"'));
+  assert.ok(app.includes("querySelectorAll('[data-close-dialog]')"));
+  assert.ok(app.includes("dlg.addEventListener('close'"));
+});
+
+test('klik tidak diam: bounds terukur, error terlihat, semua ID/IPC tersambung', () => {
+  assert.ok(app.includes('getBoundingClientRect()'));
+  assert.ok(app.includes('setWebBounds(bounds)'));
+  assert.ok(app.includes('ResizeObserver'));
+  assert.ok(app.includes("window.addEventListener('unhandledrejection'"));
+  assert.ok(app.includes('showUiError'));
+  assert.ok(main.includes("ipcMain.handle('set-web-bounds'"));
+  assert.ok(main.includes("win.webContents.on('preload-error'"));
+  const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, ids.length, 'ID HTML tidak boleh ganda');
+  const refs = [...app.matchAll(/\$\('([^']+)'\)/g)].map(m => m[1]);
+  assert.deepEqual([...new Set(refs.filter(id => !ids.includes(id)))], []);
+  const invoked = [...preload.matchAll(/ipcRenderer\.invoke\('([^']+)'/g)].map(m => m[1]);
+  const handled = [...main.matchAll(/ipcMain\.handle\('([^']+)'/g)].map(m => m[1]);
+  assert.deepEqual(invoked.filter(ch => !handled.includes(ch)), []);
 });
 
 test('preload sandbox: hanya require electron, window.flowHelper terbentuk', () => {

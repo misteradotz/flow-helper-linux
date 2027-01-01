@@ -1,7 +1,7 @@
 'use strict';
-// Renderer Flow Helper Desktop v1.0.15 (Linux): titlebar, ribbon
-// Akun/Sesi/Bantuan, sidebar kartu akun, bar tab, bar status, dialog akun,
-// panel Antrean Otomatis, backup/restore, update, dan cara pakai.
+// Renderer Flow Helper Linux: toolbar lega, sidebar kartu akun, bar tab,
+// bar status, dialog akun, panel Antrean Otomatis, backup/restore, update,
+// dan cara pakai. Semua fitur lama dipertahankan.
 const $ = id => document.getElementById(id);
 let state = {
   accounts: [], activeId: null, openTabIds: [], outputDir: '',
@@ -17,6 +17,45 @@ let pwdDone = false;
 let backupDir = '';
 let shownUpdateKey = '';
 
+// Bila preload gagal, UI tetap bisa dibuka dan penyebabnya terlihat,
+// bukan semua tombol diam. Fungsi murni cadangan hanya untuk render.
+if (!window.flowHelper) {
+  const unavailable = async () => {
+    throw new Error('Jembatan aplikasi tidak termuat. Tutup lalu buka lagi Flow Helper.');
+  };
+  window.flowHelper = {
+    sortAccounts: a => Array.isArray(a) ? a.slice() : [],
+    accountCapacity: () => 0,
+    modeLabel: m => m === 'gemini' ? 'Gemini' : 'Flow',
+    previewQueue: () => ({ prompts: [], ready: [], capacity: 0, excess: 0,
+      label: '0 prompt • 0 akun siap • kapasitas 0' }),
+    formatSize: () => '',
+    getState: unavailable, toggleSidebar: unavailable, activate: unavailable,
+    nextAccount: unavailable, openMode: unavailable, closeTab: unavailable,
+    setOverlay: async () => {}, setQueueOpen: async () => {},
+    setWebBounds: async () => {}, addAccount: unavailable,
+    editAccount: unavailable, removeAccount: unavailable, setCredit: unavailable,
+    setQueueSelected: unavailable, resetAll: unavailable, pickFolder: unavailable,
+    openFolder: unavailable, setNextFileName: unavailable, openExternal: unavailable,
+    queueStart: unavailable, queuePause: unavailable, queueStop: unavailable,
+    backupSessions: unavailable, restorePickFile: unavailable,
+    restoreSessions: unavailable, restoreCancel: async () => {},
+    openBackupFolder: unavailable, checkUpdate: unavailable,
+    installUpdate: unavailable, restartUpdate: unavailable,
+    onState: () => {}
+  };
+  state.statusText = 'Jembatan aplikasi tidak termuat. Tutup lalu buka lagi Flow Helper.';
+}
+function showUiError(err) {
+  const message = err && err.message ? err.message : String(err || 'Terjadi kesalahan.');
+  state.statusText = 'Tidak bisa: ' + message;
+  const el = $('status-text');
+  if (el) { el.textContent = state.statusText; el.title = state.statusText; }
+  console.error(err);
+}
+window.addEventListener('unhandledrejection', event => showUiError(event.reason));
+window.addEventListener('error', event => showUiError(event.error || event.message));
+
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,15 +67,49 @@ function formatReset(v) {
   return v ? String(v).replace('T', ' ') : '';
 }
 async function setOverlay(open) {
-  try { await window.flowHelper.setOverlay(open); } catch (_) { /* abaikan */ }
+  try { await window.flowHelper.setOverlay(open); } catch (err) { showUiError(err); }
+}
+let boundsFrame = 0;
+function reportWebBounds() {
+  const area = $('web-area');
+  if (!area || !window.flowHelper.setWebBounds) return;
+  const rect = area.getBoundingClientRect();
+  let bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  const panel = $('queue-panel');
+  if (panel && panel.classList.contains('show')) {
+    const p = panel.getBoundingClientRect();
+    const overlaps = rect.left < p.right && rect.right > p.left &&
+      rect.top < p.bottom && rect.bottom > p.top;
+    // Di jendela sempit panel dan halaman tidak muat berdampingan:
+    // sembunyikan halaman sementara agar tombol panel tetap bisa diklik.
+    if (overlaps) bounds = { x: rect.left, y: rect.top, width: 0, height: 0 };
+  }
+  window.flowHelper.setWebBounds(bounds).catch(showUiError);
+}
+function scheduleWebBounds() {
+  if (boundsFrame) cancelAnimationFrame(boundsFrame);
+  boundsFrame = requestAnimationFrame(() => {
+    boundsFrame = 0;
+    reportWebBounds();
+  });
 }
 // Webview native harus sudah disembunyikan proses utama SEBELUM dialog
 // tampil, kalau tidak dialog tertutup halaman Flow/Gemini.
 async function showDialog(dlg) {
+  for (const other of document.querySelectorAll('dialog')) {
+    if (other !== dlg && other.open) other.close();
+  }
   await setOverlay(true);
-  if (!dlg.open) dlg.showModal();
+  if (!dlg.open) {
+    try { dlg.showModal(); } catch (_) { dlg.show(); }
+  }
+  scheduleWebBounds();
 }
-function closeDialog(dlg) { if (dlg.open) dlg.close(); setOverlay(false); }
+function closeDialog(dlg) {
+  if (dlg.open) dlg.close();
+  if (!document.querySelector('dialog[open]')) setOverlay(false);
+  scheduleWebBounds();
+}
 
 function render() {
   document.body.classList.toggle('collapsed', !!state.sidebarCollapsed);
@@ -54,6 +127,7 @@ function render() {
   renderStatus();
   renderQueue();
   renderUpdate();
+  scheduleWebBounds();
 }
 
 function renderAccounts() {
@@ -90,8 +164,8 @@ function renderAccounts() {
         (account.queueSelected ? ' checked' : '') + '> Pilih antrean</label>' +
       '</div>' +
       '<div class="card-actions">' +
-      '<button data-act="edit">Edit</button>' +
-      '<button data-act="remove">Hapus</button></div>';
+      '<button type="button" data-act="edit">Edit</button>' +
+      '<button type="button" data-act="remove">Hapus</button></div>';
     el.addEventListener('click', async e => {
       if (e.target.closest('label, input')) return; // checkbox tidak membuka kartu
       const target = e.target.closest('[data-act]');
@@ -127,7 +201,7 @@ function renderTabs() {
     el.title = account.name + ' • ' + window.flowHelper.modeLabel(account.mode);
     el.innerHTML = '<span class="tname">' + esc(account.name) + '</span>' +
       '<span class="tmode">' + esc(window.flowHelper.modeLabel(account.mode)) + '</span>' +
-      '<button class="tclose" title="Tutup tab (profil dan sesi tetap tersimpan)">×</button>';
+      '<button type="button" class="tclose" title="Tutup tab (profil dan sesi tetap tersimpan)">×</button>';
     el.addEventListener('click', async e => {
       state = e.target.closest('.tclose')
         ? await window.flowHelper.closeTab(id)
@@ -255,22 +329,11 @@ function renderUpdate() {
   } else if (s.phase === 'latest') {
     status.textContent = 'Sudah versi terbaru.';
   } else {
-    status.textContent = '';
+    status.textContent = 'Klik Cek update untuk memeriksa versi terbaru.';
   }
   status.title = status.textContent;
 }
 
-// Tab ribbon
-for (const tab of document.querySelectorAll('.ribbon-tab')) {
-  tab.addEventListener('click', () => {
-    for (const t of document.querySelectorAll('.ribbon-tab')) {
-      t.classList.toggle('active', t === tab);
-    }
-    for (const panel of document.querySelectorAll('.ribbon-panel')) {
-      panel.classList.toggle('active', panel.id === 'panel-' + tab.dataset.panel);
-    }
-  });
-}
 $('credit-link').addEventListener('click', e => {
   e.preventDefault();
   window.flowHelper.openExternal('https://facebook.com/clayfit');
@@ -379,13 +442,19 @@ $('confirm-ok').addEventListener('click', async () => {
 
 // Panel antrean: tutup panel tidak menghentikan antrean.
 async function openQueue() {
+  document.body.classList.add('queue-open');
   $('queue-panel').classList.add('show');
-  await window.flowHelper.setQueueOpen(true);
   renderQueue();
+  scheduleWebBounds();
+  try { await window.flowHelper.setQueueOpen(true); } catch (err) { showUiError(err); }
+  scheduleWebBounds();
 }
 async function closeQueue() {
+  document.body.classList.remove('queue-open');
   $('queue-panel').classList.remove('show');
-  await window.flowHelper.setQueueOpen(false);
+  scheduleWebBounds();
+  try { await window.flowHelper.setQueueOpen(false); } catch (err) { showUiError(err); }
+  scheduleWebBounds();
 }
 $('generate-auto').addEventListener('click', openQueue);
 $('status-auto').addEventListener('click', openQueue);
@@ -559,9 +628,30 @@ $('update-restart').addEventListener('click', async () => {
   state = await window.flowHelper.restartUpdate();
   render();
 });
+for (const btn of document.querySelectorAll('[data-close-dialog]')) {
+  btn.addEventListener('click', () => closeDialog($(btn.dataset.closeDialog)));
+}
 for (const dlg of document.querySelectorAll('dialog')) {
-  dlg.addEventListener('cancel', () => setOverlay(false));
+  dlg.addEventListener('cancel', () => {
+    setTimeout(() => {
+      if (!document.querySelector('dialog[open]')) setOverlay(false);
+      scheduleWebBounds();
+    }, 0);
+  });
+  dlg.addEventListener('close', () => {
+    if (!document.querySelector('dialog[open]')) setOverlay(false);
+    scheduleWebBounds();
+  });
+}
+window.addEventListener('resize', scheduleWebBounds);
+if (window.ResizeObserver) {
+  const observer = new ResizeObserver(scheduleWebBounds);
+  observer.observe($('web-area'));
+  observer.observe(document.body);
 }
 
 window.flowHelper.onState(s => { state = s; render(); });
-window.flowHelper.getState().then(s => { state = s; render(); });
+render();
+window.flowHelper.getState()
+  .then(s => { state = s; render(); })
+  .catch(err => { showUiError(err); render(); });
