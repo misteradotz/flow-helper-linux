@@ -1,12 +1,35 @@
 'use strict';
-// Logika cek + unduh update dari GitHub Releases (bisa diuji tanpa Electron).
+// Logika cek + unduh update (bisa diuji tanpa Electron).
+// Dua jalur:
+// - Terpasang dari folder (Chromebook/Linux, cara pengguna): update
+//   langsung dari branch main repo GitHub. Klik Update mengunduh file
+//   terbaru dan menimpa folder aplikasi, lalu Restart. TIDAK perlu
+//   git pull / install.sh manual, dan TIDAK menunggu GitHub Release.
+// - Terpasang sebagai paket (AppImage/.deb): update dari GitHub
+//   Releases seperti sebelumnya.
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const vm = require('vm');
 
-const RELEASES_API = 'https://api.github.com/repos/misteradotz/flow-helper-linux/releases/latest';
-const RELEASES_PAGE = 'https://github.com/misteradotz/flow-helper-linux/releases/latest';
+const REPO = 'misteradotz/flow-helper-linux';
+const BRANCH = 'main';
+const RELEASES_API = 'https://api.github.com/repos/' + REPO + '/releases/latest';
+const RELEASES_PAGE = 'https://github.com/' + REPO + '/releases/latest';
+const COMMIT_API = 'https://api.github.com/repos/' + REPO + '/commits/' + BRANCH;
+const TREE_API = 'https://api.github.com/repos/' + REPO + '/git/trees/';
+const RAW_BASE = 'https://raw.githubusercontent.com/' + REPO + '/';
+// Penanda commit yang terpasang + daftar file hasil update, di folder
+// aplikasi. Dipakai mendeteksi update berikutnya walau nomor versi
+// tidak berubah (perubahan kode kecil tetap terdeteksi).
+const COMMIT_MARKER = '.flow-helper-commit';
+const FILES_MARKER = '.flow-helper-files.json';
+// Folder/file yang tidak boleh disentuh update sumber.
+const PROTECTED_PREFIXES = ['node_modules/', '.git/', 'dist/', 'updates/'];
+const MAX_SOURCE_FILES = 500;
+const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
 // "v1.2.3" / "1.2.3" -> [1,2,3]; tidak valid -> null
 function parseVersion(v) {
@@ -131,17 +154,27 @@ function downloadFile(url, destPath, onProgress, expectedSize, redirectsLeft) {
   });
 }
 
-function fetchLatestRelease() {
+function fetchText(url, accept) {
   return new Promise((resolve, reject) => {
-    const req = https.get(RELEASES_API, {
-      headers: { 'User-Agent': 'Flow-Helper', Accept: 'application/vnd.github+json' },
-      timeout: 10000
+    let parsed;
+    try { parsed = new URL(url); } catch (e) { return reject(e); }
+    const lib = parsed.protocol === 'http:' ? http : https;
+    const req = lib.get(parsed, {
+      headers: { 'User-Agent': 'Flow-Helper', Accept: accept || 'application/vnd.github+json' },
+      timeout: 15000
     }, res => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        return resolve(fetchText(new URL(res.headers.location, parsed).href, accept));
+      }
       let data = '';
-      res.on('data', chunk => { data += chunk; if (data.length > 1024 * 1024) req.destroy(new Error('respons terlalu besar')); });
+      res.on('data', chunk => {
+        data += chunk;
+        if (data.length > 4 * 1024 * 1024) req.destroy(new Error('respons terlalu besar'));
+      });
       res.on('end', () => {
         if (res.statusCode !== 200) return reject(new Error('GitHub HTTP ' + res.statusCode));
-        try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+        resolve(data);
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
@@ -149,12 +182,211 @@ function fetchLatestRelease() {
   });
 }
 
+async function fetchJson(url) {
+  return JSON.parse(await fetchText(url));
+}
+
+function fetchLatestRelease() {
+  return fetchJson(RELEASES_API);
+}
+
 // -> info update | null (sudah terbaru). Melempar error bila jaringan gagal.
 async function checkForUpdate(currentVersion) {
   return updateFromRelease(await fetchLatestRelease(), currentVersion);
 }
 
+// ---------- Update langsung dari branch main (tanpa rilis) ----------
+
+// Commit main + versi di package.json commit itu -> info update | null.
+// Update tersedia bila commit main beda dari commit terpasang, walau
+// nomor versi sama. Belum ada penanda commit (pasang pertama dari
+// salinan folder/clone): tawarkan sekali supaya penanda terpasang,
+// kecuali versi di repo lebih tua dari yang berjalan.
+function updateFromCommit(commit, remoteVersion, currentVersion, installedCommit) {
+  const sha = commit && typeof commit.sha === 'string' ? commit.sha : null;
+  if (!sha) return null;
+  if (installedCommit && installedCommit === sha) return null;
+  const version = parseVersion(remoteVersion) ? String(remoteVersion) : String(currentVersion || '');
+  if (!installedCommit && isNewer(currentVersion, version)) return null;
+  const message = commit.commit && typeof commit.commit.message === 'string'
+    ? commit.commit.message.split('\n')[0].slice(0, 200) : '';
+  return {
+    kind: 'source',
+    version,
+    commit: sha,
+    shortCommit: sha.slice(0, 7),
+    name: 'v' + version + ' (' + sha.slice(0, 7) + ')',
+    notes: message,
+    pageUrl: commit.html_url || ('https://github.com/' + REPO + '/commit/' + sha)
+  };
+}
+
+async function checkForSourceUpdate(currentVersion, installedCommit, fetchers) {
+  const getJson = (fetchers && fetchers.fetchJson) || fetchJson;
+  const getText = (fetchers && fetchers.fetchText) || fetchText;
+  const commit = await getJson(COMMIT_API);
+  let remoteVersion = null;
+  if (commit && commit.sha) {
+    try {
+      const pkg = JSON.parse(await getText(RAW_BASE + commit.sha + '/package.json', 'text/plain'));
+      remoteVersion = pkg && pkg.version;
+    } catch (_) { remoteVersion = null; } // versi tidak terbaca: commit tetap penentu
+  }
+  return updateFromCommit(commit, remoteVersion, currentVersion, installedCommit);
+}
+
+// Path file repo yang aman ditulis ke folder aplikasi.
+function isSafeRepoPath(p) {
+  if (typeof p !== 'string' || !p || p.length > 300) return false;
+  if (p.startsWith('/') || p.includes('\\') || p.includes('\0')) return false;
+  const parts = p.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..')) return false;
+  if (p === COMMIT_MARKER || p === FILES_MARKER) return false;
+  return !PROTECTED_PREFIXES.some(prefix => p.startsWith(prefix));
+}
+
+// Pohon file repo (git/trees recursive) -> daftar file yang diunduh.
+// Symlink/submodule dan path tidak aman dilewati, bukan diikuti.
+function planSourceFiles(tree) {
+  const entries = tree && Array.isArray(tree.tree) ? tree.tree : [];
+  const files = [];
+  let totalBytes = 0;
+  for (const entry of entries) {
+    if (!entry || entry.type !== 'blob') continue;
+    if (entry.mode === '120000' || entry.mode === '160000') continue;
+    if (!isSafeRepoPath(entry.path)) continue;
+    const size = Number.isFinite(entry.size) ? entry.size : 0;
+    files.push({ path: entry.path, size, executable: entry.mode === '100755' });
+    totalBytes += size;
+  }
+  if (!files.some(f => f.path === 'package.json') ||
+      !files.some(f => f.path === 'src/main.js')) {
+    throw new Error('isi repo tidak dikenal (package.json/src/main.js tidak ada), update dibatalkan');
+  }
+  if (files.length > MAX_SOURCE_FILES || totalBytes > MAX_SOURCE_BYTES) {
+    throw new Error('isi repo terlalu besar untuk update langsung, update dibatalkan');
+  }
+  return { files, totalBytes };
+}
+
+function rawFileUrl(commit, repoPath) {
+  return RAW_BASE + commit + '/' + repoPath.split('/').map(encodeURIComponent).join('/');
+}
+
+function readInstalledCommit(appDir) {
+  try {
+    const text = fs.readFileSync(path.join(appDir, COMMIT_MARKER), 'utf8').trim();
+    return /^[0-9a-f]{7,64}$/i.test(text) ? text : null;
+  } catch (_) { return null; }
+}
+
+function readInstalledFiles(appDir) {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(appDir, FILES_MARKER), 'utf8'));
+    return Array.isArray(list) ? list.filter(isSafeRepoPath) : [];
+  } catch (_) { return []; }
+}
+
+function sha256File(filePath) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex'); }
+  catch (_) { return null; }
+}
+
+// Periksa file hasil unduhan sebelum menyentuh aplikasi terpasang:
+// package.json valid + semua src/*.js lulus pemeriksaan sintaks.
+function verifyStaged(stagingDir, files) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf8'));
+  if (!pkg || typeof pkg.version !== 'string') throw new Error('package.json hasil unduhan tidak valid');
+  for (const file of files) {
+    if (/^src\/[^/]+\.js$/.test(file.path)) {
+      // Hanya kompilasi, tidak dijalankan.
+      new vm.Script(fs.readFileSync(path.join(stagingDir, file.path), 'utf8'),
+        { filename: file.path });
+    }
+  }
+  return pkg.version;
+}
+
+// Unduh semua file commit dari GitHub lalu timpa folder aplikasi.
+// node_modules, data akun/sesi (di folder data terpisah), dan file
+// pengguna lain di folder aplikasi tidak disentuh. File yang dulu
+// hasil update tapi sudah dihapus di repo ikut dibersihkan.
+// onProgress(percent) selama unduhan. -> {version, files, packageChanged}
+async function applySourceUpdate(options) {
+  const { appDir, commit, onProgress } = options;
+  const getJson = options.fetchJson || fetchJson;
+  const download = options.downloadFile || downloadFile;
+  if (!appDir || !commit) throw new Error('folder aplikasi/commit update tidak diketahui');
+  const tree = await getJson(TREE_API + commit + '?recursive=1');
+  if (tree && tree.truncated) throw new Error('daftar file repo terpotong, update dibatalkan');
+  const { files, totalBytes } = planSourceFiles(tree);
+  const previousFiles = readInstalledFiles(appDir);
+  const packageBefore = sha256File(path.join(appDir, 'package.json')) + ':' +
+    sha256File(path.join(appDir, 'package-lock.json'));
+
+  const stagingDir = fs.mkdtempSync(path.join(appDir, '.update-staging-'));
+  try {
+    let received = 0;
+    for (const file of files) {
+      const dest = path.join(stagingDir, file.path);
+      await download(rawFileUrl(commit, file.path), dest,
+        (fileReceived) => {
+          if (onProgress) {
+            onProgress(progressPercent(received + fileReceived, totalBytes) || 0);
+          }
+        }, file.size || null);
+      received += file.size;
+      if (onProgress) onProgress(progressPercent(received, totalBytes) || 0);
+    }
+    const version = verifyStaged(stagingDir, files);
+
+    // Semua file utuh dan valid: baru timpa aplikasi terpasang.
+    for (const file of files) {
+      const src = path.join(stagingDir, file.path);
+      const dest = path.join(appDir, file.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const tmp = dest + '.update-tmp';
+      fs.copyFileSync(src, tmp);
+      if (file.executable) { try { fs.chmodSync(tmp, 0o755); } catch (_) { /* abaikan */ } }
+      fs.renameSync(tmp, dest);
+    }
+    const newPaths = new Set(files.map(f => f.path));
+    for (const oldPath of previousFiles) {
+      if (!newPaths.has(oldPath)) {
+        try { fs.rmSync(path.join(appDir, oldPath), { force: true }); } catch (_) { /* abaikan */ }
+      }
+    }
+    fs.writeFileSync(path.join(appDir, COMMIT_MARKER), commit + '\n');
+    fs.writeFileSync(path.join(appDir, FILES_MARKER),
+      JSON.stringify(files.map(f => f.path), null, 2) + '\n');
+    const packageAfter = sha256File(path.join(appDir, 'package.json')) + ':' +
+      sha256File(path.join(appDir, 'package-lock.json'));
+    if (onProgress) onProgress(100);
+    return { version, files: files.length, packageChanged: packageBefore !== packageAfter };
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
+// Argumen untuk menjalankan ulang Electron dari folder aplikasi
+// setelah update sumber, mempertahankan --no-sandbox (Crostini) dan
+// argumen aplikasi yang semula diberikan.
+function relaunchArgs(argv, appDir, hasNoSandbox) {
+  const list = Array.isArray(argv) ? argv : [];
+  const appIndex = list.findIndex((arg, i) => i > 0 &&
+    (arg === appDir || arg === '.' || arg === './'));
+  const extra = appIndex >= 0 ? list.slice(appIndex + 1) : [];
+  const args = [];
+  if (hasNoSandbox || list.includes('--no-sandbox')) args.push('--no-sandbox');
+  args.push(appDir);
+  return args.concat(extra.filter(arg => arg !== '--no-sandbox'));
+}
+
 module.exports = {
-  RELEASES_API, RELEASES_PAGE, parseVersion, isNewer, pickAsset, updateFromRelease,
-  checkForUpdate, safeFileName, progressPercent, installPlan, downloadFile
+  REPO, BRANCH, RELEASES_API, RELEASES_PAGE, COMMIT_API, COMMIT_MARKER, FILES_MARKER,
+  parseVersion, isNewer, pickAsset, updateFromRelease,
+  checkForUpdate, safeFileName, progressPercent, installPlan, downloadFile,
+  fetchJson, fetchText, updateFromCommit, checkForSourceUpdate,
+  isSafeRepoPath, planSourceFiles, rawFileUrl,
+  readInstalledCommit, readInstalledFiles, applySourceUpdate, relaunchArgs
 };

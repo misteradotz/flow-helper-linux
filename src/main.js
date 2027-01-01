@@ -4,7 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { FLOW_URL, GEMINI_URL, HOME_URL, createAccount, partitionFor, sanitizeAccounts, cleanName, syncQuota, cleanDate } = require('./accounts');
 const { createJobs, sanitizeQueue, markDone, reopenJob, MAX_JOBS } = require('./queue');
-const { checkForUpdate, downloadFile, safeFileName, installPlan } = require('./update');
+const { checkForUpdate, checkForSourceUpdate, applySourceUpdate, readInstalledCommit,
+  relaunchArgs, downloadFile, safeFileName, installPlan } = require('./update');
+const { execFile } = require('child_process');
 const { encryptBackup, decryptBackup, buildPayload, cookieToSetDetails, planRestore } = require('./backup');
 const { normalizeSidebarCollapsed, contentBounds } = require('./sidebar');
 const { sanitizeTabIds, openTab, closeTab } = require('./tabs');
@@ -24,6 +26,8 @@ let pendingUpdate = null; // info update dari GitHub Releases, bila ada
 // idle -> downloading (progress %) -> downloaded (tawarkan restart) / error
 let updateState = { phase: 'idle', percent: null, fileName: null, error: null };
 let downloadedInstaller = null; // path installer baru yang sudah terunduh utuh
+let sourceUpdateReady = false; // update dari repo main sudah terpasang, tinggal restart
+const APP_DIR = path.join(__dirname, '..');
 let pendingRestorePath = null; // file .mmabak terpilih, menunggu password
 const views = new Map(); // accountId -> WebContentsView (satu tab per akun)
 let tabIds = []; // urutan tab akun yang terbuka
@@ -300,12 +304,18 @@ function createWindow() {
   win.on('closed', () => { win = null; });
 }
 
-// Cek versi baru di GitHub Releases; gagal jaringan diabaikan diam-diam
-// kecuali diminta manual dari tombol Cek Update.
+// Cek update; gagal jaringan diabaikan diam-diam kecuali diminta
+// manual dari tombol Update. Terpasang dari folder (Chromebook):
+// cek commit terbaru branch main repo, jadi update kode langsung
+// terdeteksi tanpa menunggu rilis dan tanpa git pull manual.
+// Terpasang sebagai paket AppImage/.deb: cek GitHub Releases.
 async function runUpdateCheck(manual) {
   try {
-    const info = await checkForUpdate(app.getVersion());
-    if (info && (!pendingUpdate || pendingUpdate.version !== info.version)) {
+    const info = app.isPackaged
+      ? await checkForUpdate(app.getVersion())
+      : await checkForSourceUpdate(app.getVersion(), readInstalledCommit(APP_DIR));
+    const key = u => u ? (u.version + ':' + (u.commit || '')) : null;
+    if (info && key(pendingUpdate) !== key(info)) {
       pendingUpdate = info;
       if (Notification.isSupported()) {
         const n = new Notification({
@@ -317,6 +327,8 @@ async function runUpdateCheck(manual) {
       }
     } else if (info) {
       pendingUpdate = info;
+    } else if (!sourceUpdateReady && updateState.phase !== 'downloaded') {
+      pendingUpdate = null; // sudah terbaru
     }
     pushState();
     return { ok: true, update: pendingUpdate };
@@ -326,10 +338,70 @@ async function runUpdateCheck(manual) {
   }
 }
 
-// Klik Update: unduh installer baru di dalam aplikasi dengan progress,
+function runCommand(command, args, cwd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { cwd, timeout: timeoutMs || 120000 },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(String(stderr || err.message).trim().slice(0, 300)));
+        else resolve(stdout);
+      });
+  });
+}
+
+// Klik Update (terpasang dari folder): unduh file terbaru branch main
+// langsung dari GitHub, timpa folder aplikasi, segarkan ikon/shortcut
+// sendiri, lalu tawarkan Restart. Tanpa git pull / install.sh manual.
+// Akun/sesi di folder data aplikasi tidak disentuh.
+async function startSourceUpdate() {
+  updateState = { phase: 'downloading', percent: 0, fileName: null, error: null };
+  pushState();
+  try {
+    const result = await applySourceUpdate({
+      appDir: APP_DIR,
+      commit: pendingUpdate.commit,
+      onProgress: percent => {
+        updateState = { ...updateState, percent };
+        pushState();
+      }
+    });
+    updateState = { phase: 'installing', percent: 100, fileName: null, error: null };
+    pushState();
+    // Kebutuhan aplikasi berubah: pasang ulang sendiri. Ikon/shortcut
+    // disegarkan sendiri lewat install.sh. Kegagalan di tahap ini
+    // tidak membatalkan update file yang sudah terpasang.
+    let warning = null;
+    try {
+      if (result.packageChanged) {
+        await runCommand('npm', ['install', '--no-audit', '--no-fund'], APP_DIR, 600000);
+      }
+      if (fs.existsSync(path.join(APP_DIR, 'install.sh'))) {
+        await runCommand('bash', ['install.sh'], APP_DIR, 600000);
+      }
+    } catch (err) {
+      warning = 'File update terpasang, tapi penyegaran shortcut/kebutuhan gagal: ' + err.message;
+    }
+    sourceUpdateReady = true;
+    updateState = { phase: 'downloaded', percent: 100, fileName: null, error: warning };
+    if (Notification.isSupported()) {
+      new Notification({
+        title: 'Update Flow Helper siap',
+        body: 'Klik Restart Sekarang di aplikasi untuk memakai v' + pendingUpdate.version + ' terbaru.'
+      }).show();
+    }
+  } catch (err) {
+    sourceUpdateReady = false;
+    updateState = { phase: 'error', percent: null, fileName: null, error: err.message };
+  }
+  pushState();
+  return publicState();
+}
+
+// Klik Update: unduh update di dalam aplikasi dengan progress,
 // seperti Scanly. Akun/sesi di folder data aplikasi tidak disentuh.
 async function startUpdate() {
-  if (!pendingUpdate || updateState.phase === 'downloading') return publicState();
+  if (!pendingUpdate || updateState.phase === 'downloading' ||
+      updateState.phase === 'installing') return publicState();
+  if (pendingUpdate.kind === 'source') return startSourceUpdate();
   if (!pendingUpdate.fileName) { // rilis tanpa aset installer: buka halamannya
     shell.openExternal(pendingUpdate.pageUrl);
     return publicState();
@@ -360,9 +432,19 @@ async function startUpdate() {
   return publicState();
 }
 
-// Klik Restart: pasang installer yang sudah terunduh lalu jalankan ulang.
+// Klik Restart: jalankan ulang aplikasi memakai file yang baru.
 // Data akun/sesi tetap di folder data aplikasi, tidak ikut diganti.
 async function restartToInstall() {
+  if (sourceUpdateReady) {
+    await flushSessions();
+    app.relaunch({
+      execPath: process.execPath,
+      args: relaunchArgs(process.argv, APP_DIR,
+        app.commandLine.hasSwitch('no-sandbox'))
+    });
+    app.exit(0);
+    return publicState();
+  }
   if (!downloadedInstaller || !fs.existsSync(downloadedInstaller)) return publicState();
   const plan = installPlan(process.env.APPIMAGE, downloadedInstaller);
   if (plan.mode === 'replace-appimage') {

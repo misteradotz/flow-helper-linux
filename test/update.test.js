@@ -7,7 +7,10 @@ const os = require('os');
 const path = require('path');
 const {
   parseVersion, isNewer, pickAsset, updateFromRelease,
-  safeFileName, progressPercent, installPlan, downloadFile
+  safeFileName, progressPercent, installPlan, downloadFile,
+  updateFromCommit, checkForSourceUpdate, isSafeRepoPath, planSourceFiles,
+  rawFileUrl, readInstalledCommit, applySourceUpdate, relaunchArgs,
+  COMMIT_MARKER, FILES_MARKER
 } = require('../src/update');
 
 test('parseVersion dan isNewer', () => {
@@ -83,6 +86,149 @@ test('downloadFile mengikuti redirect, lapor progress, file utuh', async () => {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('updateFromCommit: commit beda terdeteksi walau versi sama', () => {
+  const commit = {
+    sha: 'abc1234def5678', html_url: 'https://github.com/x/commit/abc1234',
+    commit: { message: 'Perbaikan tab\n\nisi lain' }
+  };
+  const info = updateFromCommit(commit, '1.0.15', '1.0.15', 'lama123');
+  assert.equal(info.kind, 'source');
+  assert.equal(info.version, '1.0.15');
+  assert.equal(info.commit, 'abc1234def5678');
+  assert.equal(info.notes, 'Perbaikan tab');
+  // Commit sama dengan terpasang: sudah terbaru.
+  assert.equal(updateFromCommit(commit, '1.0.15', '1.0.15', 'abc1234def5678'), null);
+  // Belum ada penanda (salinan folder): tawarkan sekali.
+  assert.ok(updateFromCommit(commit, '1.0.15', '1.0.15', null));
+  // Repo lebih tua dari aplikasi berjalan: jangan turun versi.
+  assert.equal(updateFromCommit(commit, '1.0.0', '1.0.15', null), null);
+  assert.equal(updateFromCommit(null, '1.0.15', '1.0.15', null), null);
+});
+
+test('checkForSourceUpdate membaca commit + versi package.json repo', async () => {
+  const info = await checkForSourceUpdate('1.0.15', 'lama123', {
+    fetchJson: async () => ({ sha: 'baru456', commit: { message: 'update' } }),
+    fetchText: async () => JSON.stringify({ version: '1.0.16' })
+  });
+  assert.equal(info.version, '1.0.16');
+  assert.equal(info.commit, 'baru456');
+});
+
+test('isSafeRepoPath dan planSourceFiles menolak path berbahaya', () => {
+  assert.equal(isSafeRepoPath('src/main.js'), true);
+  assert.equal(isSafeRepoPath('../etc/passwd'), false);
+  assert.equal(isSafeRepoPath('/etc/passwd'), false);
+  assert.equal(isSafeRepoPath('node_modules/electron/x'), false);
+  assert.equal(isSafeRepoPath(COMMIT_MARKER), false);
+  const plan = planSourceFiles({ tree: [
+    { path: 'package.json', type: 'blob', mode: '100644', size: 10 },
+    { path: 'src/main.js', type: 'blob', mode: '100644', size: 20 },
+    { path: 'install.sh', type: 'blob', mode: '100755', size: 5 },
+    { path: 'tautan', type: 'blob', mode: '120000', size: 5 },
+    { path: '../jahat', type: 'blob', mode: '100644', size: 5 },
+    { path: 'src', type: 'tree', mode: '040000' }
+  ] });
+  assert.deepEqual(plan.files.map(f => f.path),
+    ['package.json', 'src/main.js', 'install.sh']);
+  assert.equal(plan.files[2].executable, true);
+  assert.equal(plan.totalBytes, 35);
+  assert.throws(() => planSourceFiles({ tree: [] }), /tidak dikenal/);
+  assert.equal(rawFileUrl('abc', 'src/main.js'),
+    'https://raw.githubusercontent.com/misteradotz/flow-helper-linux/abc/src/main.js');
+});
+
+test('applySourceUpdate menimpa folder aplikasi tanpa menyentuh node_modules/file pengguna', async () => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-app-'));
+  const isi = {
+    'package.json': JSON.stringify({ name: 'flow-helper', version: '1.0.16' }),
+    'src/main.js': "'use strict';\n// baru\n",
+    'install.sh': '#!/usr/bin/env bash\necho baru\n',
+    'build/icon.png': 'PNG-BARU'
+  };
+  try {
+    fs.mkdirSync(path.join(appDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'package.json'),
+      JSON.stringify({ name: 'flow-helper', version: '1.0.15' }));
+    fs.writeFileSync(path.join(appDir, 'src/main.js'), '// lama\n');
+    fs.writeFileSync(path.join(appDir, 'node_modules/tetap.txt'), 'jangan disentuh');
+    fs.writeFileSync(path.join(appDir, 'catatan-pengguna.txt'), 'milik pengguna');
+    fs.writeFileSync(path.join(appDir, 'file-lama.js'), 'sudah dihapus di repo');
+    fs.writeFileSync(path.join(appDir, FILES_MARKER),
+      JSON.stringify(['package.json', 'src/main.js', 'file-lama.js']));
+    const percents = [];
+    const result = await applySourceUpdate({
+      appDir,
+      commit: 'abc123456',
+      onProgress: p => percents.push(p),
+      fetchJson: async () => ({ tree: Object.entries(isi).map(([p, text]) => ({
+        path: p, type: 'blob',
+        mode: p === 'install.sh' ? '100755' : '100644',
+        size: Buffer.byteLength(text)
+      })) }),
+      downloadFile: async (url, dest) => {
+        const repoPath = decodeURIComponent(url.split('/abc123456/')[1]);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, isi[repoPath]);
+        return { path: dest, bytes: Buffer.byteLength(isi[repoPath]) };
+      }
+    });
+    assert.equal(result.version, '1.0.16');
+    assert.equal(result.packageChanged, true);
+    assert.equal(fs.readFileSync(path.join(appDir, 'src/main.js'), 'utf8'), isi['src/main.js']);
+    assert.equal(fs.readFileSync(path.join(appDir, 'node_modules/tetap.txt'), 'utf8'),
+      'jangan disentuh');
+    assert.equal(fs.readFileSync(path.join(appDir, 'catatan-pengguna.txt'), 'utf8'),
+      'milik pengguna');
+    assert.equal(fs.existsSync(path.join(appDir, 'file-lama.js')), false);
+    assert.equal(readInstalledCommit(appDir), 'abc123456');
+    assert.equal(percents[percents.length - 1], 100);
+    assert.equal(fs.readdirSync(appDir).some(n => n.startsWith('.update-staging-')), false);
+  } finally {
+    fs.rmSync(appDir, { recursive: true, force: true });
+  }
+});
+
+test('applySourceUpdate batal bila JS hasil unduhan rusak, aplikasi lama utuh', async () => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-app-'));
+  try {
+    fs.mkdirSync(path.join(appDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'package.json'),
+      JSON.stringify({ name: 'flow-helper', version: '1.0.15' }));
+    fs.writeFileSync(path.join(appDir, 'src/main.js'), '// lama utuh\n');
+    await assert.rejects(applySourceUpdate({
+      appDir,
+      commit: 'rusak789',
+      fetchJson: async () => ({ tree: [
+        { path: 'package.json', type: 'blob', mode: '100644', size: 40 },
+        { path: 'src/main.js', type: 'blob', mode: '100644', size: 20 }
+      ] }),
+      downloadFile: async (url, dest) => {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, url.endsWith('package.json')
+          ? JSON.stringify({ name: 'flow-helper', version: '1.0.16' })
+          : 'ini bukan javascript {{{');
+        return { path: dest, bytes: 20 };
+      }
+    }));
+    assert.equal(fs.readFileSync(path.join(appDir, 'src/main.js'), 'utf8'), '// lama utuh\n');
+    assert.equal(readInstalledCommit(appDir), null);
+  } finally {
+    fs.rmSync(appDir, { recursive: true, force: true });
+  }
+});
+
+test('relaunchArgs mempertahankan --no-sandbox dan folder aplikasi', () => {
+  assert.deepEqual(
+    relaunchArgs(['/usr/bin/electron', '--no-sandbox', '/home/u/flow-helper-linux'],
+      '/home/u/flow-helper-linux', true),
+    ['--no-sandbox', '/home/u/flow-helper-linux']);
+  assert.deepEqual(
+    relaunchArgs(['/usr/bin/electron', '/home/u/flow-helper-linux', '--foo'],
+      '/home/u/flow-helper-linux', false),
+    ['/home/u/flow-helper-linux', '--foo']);
 });
 
 test('downloadFile menolak ukuran tidak cocok dan membersihkan .part', async () => {

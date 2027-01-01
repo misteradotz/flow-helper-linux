@@ -37,11 +37,15 @@ dengan Flow Helper Desktop v1.0.15. Created by [ClayFit](https://facebook.com/cl
   password minimal 8 karakter, tidak disimpan). Restore memasang cookie ke
   partition per akun lalu membuka Flow untuk verifikasi. Server Google bisa
   saja menolak sesi pindahan dan meminta login ulang.
-- **Update seperti Scanly** — aplikasi mengecek versi baru di GitHub
-  Releases repo `flow-helper-linux` saat dibuka; muncul banner, klik
-  **Update**, installer diunduh di dalam aplikasi dengan progress bar,
-  lalu **Restart** untuk memasang. Akun, sesi, dan antrean tetap aman,
-  tidak perlu install ulang manual.
+- **Update seperti Scanly, cukup klik tombol** — terpasang dari folder
+  di Chromebook: aplikasi mengecek commit terbaru branch `main` repo
+  `flow-helper-linux` saat dibuka (perubahan kode terdeteksi walau
+  nomor versi sama, tanpa menunggu rilis). Muncul banner, klik
+  **Update Sekarang**: file terbaru diunduh langsung dari GitHub dengan
+  progress bar, dipasang sendiri termasuk menyegarkan ikon/shortcut,
+  lalu klik **Restart Sekarang**. Tanpa `git pull` / `install.sh`
+  manual. Akun, sesi, dan antrean tetap aman. Terpasang sebagai paket
+  AppImage/.deb: update lewat GitHub Releases seperti sebelumnya.
 - Tambah / ganti nama / hapus akun (hapus ikut menghapus data login akun
   itu dari perangkat). Tidak menyimpan password; nama akun, antrean, dan
   pengaturan tersimpan lokal di folder data aplikasi.

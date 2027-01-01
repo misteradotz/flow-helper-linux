@@ -20,7 +20,7 @@ function renderUpdate() {
   const banner = document.getElementById('update-banner');
   const u = state.update;
   const s = state.updateState || { phase: 'idle' };
-  if (!u || dismissedUpdate === u.version + ':' + s.phase) {
+  if (!u || dismissedUpdate === u.version + ':' + (u.commit || '') + ':' + s.phase) {
     banner.classList.remove('show');
     return;
   }
@@ -43,18 +43,23 @@ function renderUpdate() {
   wrap.classList.remove('show');
   percentEl.classList.remove('show');
 
-  if (s.phase === 'downloading') {
-    title.textContent = 'Mengunduh update v' + u.version + '…';
+  if (s.phase === 'downloading' || s.phase === 'installing') {
+    title.textContent = s.phase === 'installing'
+      ? 'Memasang update v' + u.version + '…'
+      : 'Mengunduh update v' + u.version + '…';
     text.textContent = 'Jangan tutup aplikasi dulu. Akun dan sesi login tetap aman.';
     wrap.classList.add('show');
     bar.style.width = (s.percent == null ? 0 : s.percent) + '%';
     percentEl.classList.add('show');
-    percentEl.textContent = s.percent == null ? 'Mengunduh…' : s.percent + '%';
+    percentEl.textContent = s.phase === 'installing'
+      ? 'Memasang…' : (s.percent == null ? 'Mengunduh…' : s.percent + '%');
     startBtn.disabled = true;
-    startBtn.textContent = state.sidebarCollapsed ? '⬆' : 'Mengunduh…';
+    startBtn.textContent = state.sidebarCollapsed ? '⬆'
+      : (s.phase === 'installing' ? 'Memasang…' : 'Mengunduh…');
   } else if (s.phase === 'downloaded') {
-    title.textContent = 'Update v' + u.version + ' siap dipasang';
-    text.textContent = 'Restart aplikasi untuk memasang update. Akun dan sesi login tetap aman, tidak perlu login ulang.';
+    title.textContent = 'Update v' + u.version + ' siap dipakai';
+    text.textContent = 'Klik Restart Sekarang untuk memakai update. Akun dan sesi login tetap aman, tidak perlu login ulang.' +
+      (s.error ? ' Catatan: ' + s.error : '');
     wrap.classList.add('show');
     bar.style.width = '100%';
     percentEl.classList.add('show');
@@ -69,9 +74,10 @@ function renderUpdate() {
     startBtn.textContent = state.sidebarCollapsed ? '↻' : '↻ Coba Update Lagi';
     laterBtn.classList.add('show');
   } else {
-    title.textContent = 'Versi baru v' + u.version + ' tersedia';
+    title.textContent = 'Update v' + u.version + ' tersedia';
     text.textContent =
-      'Kamu memakai v' + (state.version || '?') + '. Klik Update, installer baru diunduh di sini, lalu restart untuk memasangnya. Akun dan sesi login tetap aman.';
+      'Kamu memakai v' + (state.version || '?') + '. Cukup klik Update, file terbaru diambil langsung dari GitHub dan dipasang sendiri, lalu klik Restart. Tanpa perintah Terminal. Akun dan sesi login tetap aman.' +
+      (u.notes ? ' Perubahan: ' + u.notes : '');
     startBtn.disabled = false;
     startBtn.textContent = state.sidebarCollapsed ? '⬆' : '⬆ Update Sekarang';
     laterBtn.classList.add('show');
@@ -263,7 +269,7 @@ document.getElementById('restart-update').addEventListener('click', async () => 
   render();
 });
 document.getElementById('later-update').addEventListener('click', () => {
-  if (state.update) dismissedUpdate = state.update.version + ':' + ((state.updateState || {}).phase || 'idle');
+  if (state.update) dismissedUpdate = state.update.version + ':' + (state.update.commit || '') + ':' + ((state.updateState || {}).phase || 'idle');
   renderUpdate();
 });
 document.getElementById('check-update').addEventListener('click', async () => {
@@ -271,7 +277,7 @@ document.getElementById('check-update').addEventListener('click', async () => {
   status.textContent = 'Mengecek update…';
   const result = await window.flowHelper.checkUpdate();
   if (!result.ok) status.textContent = 'Cek update gagal, periksa koneksi internet.';
-  else if (result.update) status.textContent = 'Versi baru v' + result.update.version + ' tersedia di atas.';
+  else if (result.update) status.textContent = 'Update v' + result.update.version + ' tersedia, klik Update Sekarang di atas.';
   else status.textContent = 'Sudah versi terbaru.';
 });
 

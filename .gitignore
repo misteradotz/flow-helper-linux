@@ -1,2 +1,5 @@
 node_modules/
 dist/
+.flow-helper-commit
+.flow-helper-files.json
+.update-staging-*/
