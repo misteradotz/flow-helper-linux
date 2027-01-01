@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Flow Helper
+Comment=Banyak akun Google dalam satu aplikasi, sesi tiap akun terpisah
+Exec=flow-helper
+Icon=flow-helper-v2
+Terminal=false
+Categories=Utility;Network;
+Keywords=flow;gemini;prompt;akun;
+StartupNotify=true
+StartupWMClass=Flow Helper
