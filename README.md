@@ -102,3 +102,4 @@ Menguji logika akun/partition, tab, antrean prompt + antrean otomatis
 (maks 2/akun, jeda 10 detik, deteksi kredit/login/captcha, download
 jelas, nama scene), backup/restore `.mmabak` (data dummy), sesi
 persisten, sidebar/layout, update, dan installer shortcut.
+
