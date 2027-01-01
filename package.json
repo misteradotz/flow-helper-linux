@@ -1,0 +1,49 @@
+{
+  "author": "ClayFit",
+  "build": {
+    "appId": "id.clayfit.flowhelper",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "linux": {
+      "category": "Utility",
+      "desktop": {
+        "entry": {
+          "Comment": "Antrean prompt Flow/Gemini, banyak akun Google sesi terpisah",
+          "Name": "Flow Helper",
+          "StartupWMClass": "Flow Helper"
+        }
+      },
+      "executableName": "flow-helper",
+      "icon": "build/icons",
+      "synopsis": "Antrean prompt Flow/Gemini, banyak akun Google sesi terpisah",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "artifactName": "Flow-Helper-${version}.${ext}"
+    },
+    "productName": "Flow Helper"
+  },
+  "description": "Flow Helper - antrean prompt Flow/Gemini dengan banyak akun Google, sesi login tiap akun terpisah",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "license": "MIT",
+  "main": "src/main.js",
+  "name": "flow-helper",
+  "productName": "Flow Helper",
+  "scripts": {
+    "dist": "electron-builder --linux AppImage deb",
+    "dist:linux": "electron-builder --linux AppImage deb",
+    "start": "electron .",
+    "test": "node --test test/accounts.test.js test/queue.test.js test/update.test.js test/backup.test.js test/sidebar.test.js test/install.test.js"
+  },
+  "version": "1.0.0"
+}
