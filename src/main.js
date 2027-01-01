@@ -133,7 +133,12 @@ function layout() {
     width: w, height: h, sidebarCollapsed, overlay: overlayOpen, queueOpen
   });
   for (const [id, view] of views) {
-    if (id === activeId && !overlayOpen) view.setBounds(bounds);
+    // WebContentsView adalah tampilan native di atas renderer: bounds
+    // 0x0 saja tidak cukup di Linux/ChromeOS (halaman tetap menutupi
+    // dialog), jadi tampilannya benar-benar disembunyikan.
+    const visible = id === activeId && !overlayOpen;
+    if (typeof view.setVisible === 'function') view.setVisible(visible);
+    if (visible) view.setBounds(bounds);
     else view.setBounds({ x: bounds.x, y: bounds.y, width: 0, height: 0 });
   }
 }
@@ -292,7 +297,7 @@ function activate(id, reload) {
   const view = getOrCreateView(account);
   if (reload) view.webContents.loadURL(accountUrl(account));
   layout();
-  view.webContents.focus();
+  if (!overlayOpen) view.webContents.focus();
   pushState();
   return publicState();
 }

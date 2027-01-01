@@ -30,7 +30,12 @@ function formatReset(v) {
 async function setOverlay(open) {
   try { await window.flowHelper.setOverlay(open); } catch (_) { /* abaikan */ }
 }
-function showDialog(dlg) { setOverlay(true); if (!dlg.open) dlg.showModal(); }
+// Webview native harus sudah disembunyikan proses utama SEBELUM dialog
+// tampil, kalau tidak dialog tertutup halaman Flow/Gemini.
+async function showDialog(dlg) {
+  await setOverlay(true);
+  if (!dlg.open) dlg.showModal();
+}
 function closeDialog(dlg) { if (dlg.open) dlg.close(); setOverlay(false); }
 
 function render() {
@@ -295,7 +300,7 @@ $('pick-folder').addEventListener('click', async () => {
 });
 
 // Dialog akun
-function openAccountDialog(account) {
+async function openAccountDialog(account) {
   const dlg = $('account-dlg');
   if (account) {
     accountDlgMode = { type: 'edit', id: account.id, disabled: !!account.disabled };
@@ -322,7 +327,7 @@ function openAccountDialog(account) {
     $('account-activate').classList.remove('show');
     $('account-edit-note').style.display = 'none';
   }
-  showDialog(dlg);
+  await showDialog(dlg);
   $('account-name').focus();
   $('account-name').select();
 }
@@ -431,7 +436,7 @@ function setPwdStatus(text, kind) {
   el.textContent = text || '';
   el.className = text ? 'show' + (kind ? ' ' + kind : '') : '';
 }
-function openPasswordDialog(mode, fileName) {
+async function openPasswordDialog(mode, fileName) {
   pwdMode = mode;
   pwdDone = false;
   backupDir = '';
@@ -456,7 +461,7 @@ function openPasswordDialog(mode, fileName) {
     $('pwd-confirm-wrap').style.display = 'none';
     $('pwd-ok').textContent = 'Lanjut';
   }
-  showDialog($('pwd-dlg'));
+  await showDialog($('pwd-dlg'));
   $('pwd-input').focus();
 }
 async function closePasswordDialog() {

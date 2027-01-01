@@ -72,3 +72,13 @@ test('jendela 1400x860 tanpa minimum, shortcut hanya Ctrl/Cmd+B, tanpa notifikas
   assert.match(main, /input\.control \|\| input\.meta/);
   assert.ok(app.includes("document.addEventListener('contextmenu'"));
 });
+
+test('dialog tampil penuh di atas: webview disembunyikan, dialog di tengah', () => {
+  // WebContentsView native disembunyikan sungguhan, bukan hanya 0x0.
+  assert.match(main, /view\.setVisible\(visible\)/);
+  assert.match(main, /const visible = id === activeId && !overlayOpen/);
+  // Renderer menunggu overlay sebelum showModal.
+  assert.match(app, /async function showDialog\(dlg\) \{\s*await setOverlay\(true\);/);
+  // Reset margin global tidak lagi membuat dialog menempel di kiri.
+  assert.match(html, /dialog \{[^}]*margin: auto;/);
+});
