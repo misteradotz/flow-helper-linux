@@ -28,6 +28,17 @@ const COMMIT_MARKER = '.flow-helper-commit';
 const FILES_MARKER = '.flow-helper-files.json';
 // Folder/file yang tidak boleh disentuh update sumber.
 const PROTECTED_PREFIXES = ['node_modules/', '.git/', 'dist/', 'updates/'];
+// Whitelist patch kecil jalur update utama (seperti desktop): hanya
+// file aplikasi yang boleh ditimpa update, data akun/sesi di folder
+// data terpisah tidak pernah disentuh.
+const PATCH_WHITELIST = [
+  /^package\.json$/, /^package-lock\.json$/, /^install\.sh$/,
+  /^README\.md$/, /^src\/[^/]+$/, /^build\/[^/]+$/,
+  /^assets\/[^/]+$/
+];
+function isWhitelistedPatchPath(p) {
+  return typeof p === 'string' && PATCH_WHITELIST.some(re => re.test(p));
+}
 const MAX_SOURCE_FILES = 500;
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
@@ -273,8 +284,13 @@ function planSourceFiles(tree) {
     if (!entry || entry.type !== 'blob') continue;
     if (entry.mode === '120000' || entry.mode === '160000') continue;
     if (!isSafeRepoPath(entry.path)) continue;
+    if (!isWhitelistedPatchPath(entry.path)) continue;
     const size = Number.isFinite(entry.size) ? entry.size : 0;
-    files.push({ path: entry.path, size, executable: entry.mode === '100755' });
+    files.push({
+      path: entry.path, size, executable: entry.mode === '100755',
+      blobSha: typeof entry.sha === 'string' && /^[0-9a-f]{40}$/i.test(entry.sha)
+        ? entry.sha.toLowerCase() : null
+    });
     totalBytes += size;
   }
   if (!files.some(f => f.path === 'package.json') ||
@@ -310,16 +326,34 @@ function sha256File(filePath) {
   catch (_) { return null; }
 }
 
+// SHA blob git ("blob <ukuran>\0" + isi) untuk memverifikasi file
+// hasil unduhan persis sama dengan pohon repo commit tujuan.
+function gitBlobSha(buffer) {
+  return crypto.createHash('sha1')
+    .update('blob ' + buffer.length + '\0').update(buffer).digest('hex');
+}
 // Periksa file hasil unduhan sebelum menyentuh aplikasi terpasang:
-// package.json valid + semua src/*.js lulus pemeriksaan sintaks.
-function verifyStaged(stagingDir, files) {
+// ukuran + SHA blob cocok, package.json valid + versi cocok bila
+// diharapkan, semua src/*.js lulus pemeriksaan sintaks.
+function verifyStaged(stagingDir, files, expectedVersion) {
   const pkg = JSON.parse(fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf8'));
   if (!pkg || typeof pkg.version !== 'string') throw new Error('package.json hasil unduhan tidak valid');
+  if (expectedVersion && pkg.version !== expectedVersion) {
+    throw new Error('versi package hasil unduhan (' + pkg.version +
+      ') tidak cocok dengan info update (' + expectedVersion + '), update dibatalkan');
+  }
   for (const file of files) {
+    const staged = path.join(stagingDir, file.path);
+    const data = fs.readFileSync(staged);
+    if (file.size && data.length !== file.size) {
+      throw new Error('ukuran file update tidak cocok: ' + file.path + ', update dibatalkan');
+    }
+    if (file.blobSha && gitBlobSha(data) !== file.blobSha) {
+      throw new Error('hash file update tidak cocok: ' + file.path + ', update dibatalkan');
+    }
     if (/^src\/[^/]+\.js$/.test(file.path)) {
       // Hanya kompilasi, tidak dijalankan.
-      new vm.Script(fs.readFileSync(path.join(stagingDir, file.path), 'utf8'),
-        { filename: file.path });
+      new vm.Script(data.toString('utf8'), { filename: file.path });
     }
   }
   return pkg.version;
@@ -356,23 +390,59 @@ async function applySourceUpdate(options) {
       received += file.size;
       if (onProgress) onProgress(progressPercent(received, totalBytes) || 0);
     }
-    const version = verifyStaged(stagingDir, files);
+    const version = verifyStaged(stagingDir, files, options.expectedVersion || null);
 
     // Semua file utuh dan valid: baru timpa aplikasi terpasang.
-    for (const file of files) {
-      const src = path.join(stagingDir, file.path);
-      const dest = path.join(appDir, file.path);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      const tmp = dest + '.update-tmp';
-      fs.copyFileSync(src, tmp);
-      if (file.executable) { try { fs.chmodSync(tmp, 0o755); } catch (_) { /* abaikan */ } }
-      fs.renameSync(tmp, dest);
-    }
-    const newPaths = new Set(files.map(f => f.path));
-    for (const oldPath of previousFiles) {
-      if (!newPaths.has(oldPath)) {
-        try { fs.rmSync(path.join(appDir, oldPath), { force: true }); } catch (_) { /* abaikan */ }
+    // File lama dicadangkan dulu; bila penimpaan gagal di tengah,
+    // rollback mengembalikan aplikasi lama utuh (update tidak mati
+    // tanpa jalan pulang), data akun/sesi tidak disentuh.
+    const backupDir = path.join(stagingDir, '.rollback');
+    const touched = [];
+    try {
+      for (const file of files) {
+        const dest = path.join(appDir, file.path);
+        const backup = path.join(backupDir, file.path);
+        const existed = fs.existsSync(dest);
+        if (existed) {
+          fs.mkdirSync(path.dirname(backup), { recursive: true });
+          fs.copyFileSync(dest, backup);
+        }
+        touched.push({ path: file.path, existed });
+        const src = path.join(stagingDir, file.path);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const tmp = dest + '.update-tmp';
+        fs.copyFileSync(src, tmp);
+        if (file.executable) { try { fs.chmodSync(tmp, 0o755); } catch (_) { /* abaikan */ } }
+        fs.renameSync(tmp, dest);
       }
+      const newPaths = new Set(files.map(f => f.path));
+      for (const oldPath of previousFiles) {
+        if (!newPaths.has(oldPath) && isWhitelistedPatchPath(oldPath)) {
+          const dest = path.join(appDir, oldPath);
+          const backup = path.join(backupDir, oldPath);
+          const existed = fs.existsSync(dest);
+          if (existed) {
+            fs.mkdirSync(path.dirname(backup), { recursive: true });
+            fs.copyFileSync(dest, backup);
+          }
+          touched.push({ path: oldPath, existed });
+          try { fs.rmSync(dest, { force: true }); } catch (_) { /* abaikan */ }
+        }
+      }
+    } catch (err) {
+      for (const entry of touched.reverse()) {
+        const dest = path.join(appDir, entry.path);
+        try {
+          if (entry.existed) {
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.copyFileSync(path.join(backupDir, entry.path), dest);
+          } else {
+            fs.rmSync(dest, { force: true });
+          }
+        } catch (_) { /* rollback terbaik */ }
+      }
+      throw new Error('pemasangan update gagal dan sudah di-rollback ke ' +
+        'versi lama: ' + err.message);
     }
     fs.writeFileSync(path.join(appDir, COMMIT_MARKER), commit + '\n');
     fs.writeFileSync(path.join(appDir, FILES_MARKER),
@@ -405,6 +475,6 @@ module.exports = {
   parseVersion, isNewer, pickAsset, updateFromRelease,
   checkForUpdate, safeFileName, progressPercent, installPlan, downloadFile, formatSize,
   fetchJson, fetchText, updateFromCommit, checkForSourceUpdate,
-  isSafeRepoPath, planSourceFiles, rawFileUrl,
+  isSafeRepoPath, isWhitelistedPatchPath, gitBlobSha, planSourceFiles, rawFileUrl,
   readInstalledCommit, readInstalledFiles, applySourceUpdate, relaunchArgs
 };

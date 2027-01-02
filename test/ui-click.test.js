@@ -107,7 +107,9 @@ test('klik tombol utama, dialog, antrean, dan update benar-benar bekerja', async
     queueUsed: 0, queueExhausted: false, creditResetAt: ''
   };
   const baseState = {
-    accounts: [account], activeId: 'akun1', openTabIds: ['akun1'],
+    accounts: [account], activeId: 'akun1',
+    openTabs: [{ tabId: 'tab-akun1', accountId: 'akun1' }],
+    activeTabId: 'tab-akun1', openTabIds: ['akun1'],
     outputDir: '/tmp/hasil', nextFileName: '', lastDownload: null,
     sidebarCollapsed: false, version: '1.0.15', update: null,
     updateState: { phase: 'idle' },
@@ -122,6 +124,7 @@ test('klik tombol utama, dialog, antrean, dan update benar-benar bekerja', async
   const bridge = {
     sortAccounts: a => a.slice(),
     accountCapacity: () => 2,
+    queueLimitOf: () => 2,
     modeLabel: m => m === 'gemini' ? 'Gemini' : 'Flow',
     previewQueue: () => ({ prompts: [], ready: [], capacity: 0, excess: 0,
       label: '0 prompt • 0 akun siap • kapasitas 0' }),
@@ -129,6 +132,8 @@ test('klik tombol utama, dialog, antrean, dan update benar-benar bekerja', async
     getState: stateResult('getState'),
     toggleSidebar: stateResult('toggleSidebar'),
     activate: stateResult('activate'),
+    activateTab: stateResult('activateTab'),
+    addTab: stateResult('addTab'),
     nextAccount: stateResult('nextAccount'),
     openMode: stateResult('openMode'),
     closeTab: stateResult('closeTab'),
@@ -148,6 +153,9 @@ test('klik tombol utama, dialog, antrean, dan update benar-benar bekerja', async
     queueStart: stateResult('queueStart'),
     queuePause: stateResult('queuePause'),
     queueStop: stateResult('queueStop'),
+    queueRefresh: stateResult('queueRefresh'),
+    queueRetry: stateResult('queueRetry'),
+    queueSkip: stateResult('queueSkip'),
     backupSessions: async () => ({ ok: false, canceled: true, message: 'Batal' }),
     restorePickFile: async () => ({ ok: false, canceled: true }),
     restoreSessions: async () => ({ ok: false, canceled: true }),
@@ -216,6 +224,9 @@ test('klik tombol utama, dialog, antrean, dan update benar-benar bekerja', async
   assert.equal(elements.get('queue-panel').classList.contains('show'), true);
   assert.equal(body.classList.contains('queue-open'), true);
   await click('queue-start');
+  await click('queue-refresh');
+  await click('queue-retry');
+  await click('queue-skip');
   await click('queue-pause');
   await click('queue-stop');
   await click('queue-reset');
@@ -229,7 +240,8 @@ test('klik tombol utama, dialog, antrean, dan update benar-benar bekerja', async
   const names = calls.map(c => c[0]);
   for (const name of ['toggleSidebar', 'nextAccount', 'openMode', 'resetAll',
     'pickFolder', 'checkUpdate', 'installUpdate', 'openFolder',
-    'queueStart', 'queuePause', 'queueStop', 'setWebBounds']) {
+    'queueStart', 'queueRefresh', 'queueRetry', 'queueSkip',
+    'queuePause', 'queueStop', 'setWebBounds']) {
     assert.ok(names.includes(name), name + ' terpanggil dari klik');
   }
   const bounds = calls.filter(c => c[0] === 'setWebBounds').at(-1)[1];

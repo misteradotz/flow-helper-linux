@@ -43,7 +43,7 @@
     "dist": "electron-builder --linux AppImage deb",
     "dist:linux": "electron-builder --linux AppImage deb",
     "start": "electron .",
-    "test": "node --test test/accounts.test.js test/queue.test.js test/update.test.js test/backup.test.js test/sidebar.test.js test/install.test.js test/auto.test.js test/session.test.js test/ui.test.js test/ui-click.test.js test/email-detect.test.js"
+    "test": "node --test test/accounts.test.js test/queue.test.js test/update.test.js test/backup.test.js test/sidebar.test.js test/install.test.js test/auto.test.js test/session.test.js test/ui.test.js test/ui-click.test.js test/email-detect.test.js test/delta.test.js"
   },
   "version": "1.0.15"
 }

@@ -8,12 +8,13 @@ const {
   GEMINI_URL, accountUrl
 } = require('../src/accounts');
 
-test('akun baru: id akun+timestamp base36, Flow, used 0, siap antrean', () => {
+test('akun baru: id akun+timestamp base36, used 0, batas scene bawaan mode, centang manual', () => {
   const a = createAccount({ name: 'Akun Pro 1', mode: 'gemini', email: 'a@b.id', limit: 5, pro: true }, [], 1700000000000);
   assert.match(a.id, /^akun[0-9a-z]+$/);
   assert.equal(a.mode, 'gemini');
   assert.equal(a.used, 0);
-  assert.equal(a.queueSelected, true);
+  assert.equal(a.queueSelected, false);
+  assert.equal(a.queueLimit, 5); // Gemini bawaan 5
   assert.equal(accountUrl(a), GEMINI_URL);
   assert.equal(GEMINI_URL, 'https://gemini.google.com/app');
   const b = createAccount('  ', []);
@@ -24,9 +25,12 @@ test('akun baru: id akun+timestamp base36, Flow, used 0, siap antrean', () => {
 
 test('dialog akun: nama kosong Akun, mode asing flow, limit invalid 0, email bebas', () => {
   assert.deepEqual(normalizeAccountInput({ name: '', mode: 'lain', limit: 'abc', email: 'bukan-email' }), {
-    name: 'Akun', mode: 'flow', email: 'bukan-email', limit: 0,
+    name: 'Akun', mode: 'flow', email: 'bukan-email', limit: 0, queueLimit: 2,
     pro: false, creditResetAt: '', disabled: false
   });
+  assert.equal(normalizeAccountInput({ mode: 'gemini' }).queueLimit, 5);
+  assert.equal(normalizeAccountInput({ mode: 'gemini', queueLimit: 3 }).queueLimit, 3);
+  assert.equal(normalizeAccountInput({ mode: 'flow', queueLimit: 500 }).queueLimit, 99);
   assert.equal(normalizeAccountInput({ creditResetAt: '2999-01-01T08:00' }).disabled, true);
 });
 
@@ -40,13 +44,17 @@ test('urutan sidebar: Pro Flow, Pro Gemini, Free, abjad angka', () => {
   assert.deepEqual(sorted.map(a => a.name), ['Aaa', 'Beta', 'Alfa', 'Zeta', 'Akun 2', 'Akun 10']);
 });
 
-test('kapasitas antrean min(2-queueUsed, limit-used), nonaktif 0', () => {
+test('kapasitas antrean min(queueLimit-queueUsed, limit-used), nonaktif 0', () => {
   assert.equal(accountCapacity({ queueUsed: 0, limit: 0, used: 99 }), 2);
   assert.equal(accountCapacity({ queueUsed: 1, limit: 0, used: 0 }), 1);
   assert.equal(accountCapacity({ queueUsed: 0, limit: 5, used: 4 }), 1);
   assert.equal(accountCapacity({ queueUsed: 0, limit: 5, used: 5 }), 0);
   assert.equal(accountCapacity({ queueUsed: 0, limit: 0, used: 0, disabled: true }), 0);
   assert.equal(accountCapacity({ queueUsed: 2, limit: 0, used: 0, queueExhausted: true }), 0);
+  // Gemini bawaan 5, batas scene bisa diatur per akun.
+  assert.equal(accountCapacity({ mode: 'gemini', queueUsed: 0, limit: 0, used: 0 }), 5);
+  assert.equal(accountCapacity({ mode: 'gemini', queueLimit: 3, queueUsed: 1, limit: 0, used: 0 }), 2);
+  assert.equal(accountCapacity({ mode: 'flow', queueLimit: 4, queueUsed: 4, limit: 0, used: 0 }), 0);
 });
 
 test('pilih antrean hanya kapasitas > 0, dengan alasan', () => {
@@ -70,15 +78,15 @@ test('centang kredit habis menonaktifkan, lepas centang membersihkan reset', () 
   assert.equal(a.queueSelected, false);
 });
 
-test('reset semua: aktif lagi, jatah antrean nol, terpakai tetap', () => {
+test('reset semua desktop: aktif lagi, centang bersih, jatah nol, terpakai 0', () => {
   const a = { name: 'A', disabled: true, creditResetAt: '2999-01-01', queueUsed: 2, queueExhausted: true, queueSelected: false, used: 3, limit: 0 };
   resetAllAccounts([a]);
   assert.equal(a.disabled, false);
   assert.equal(a.creditResetAt, '');
   assert.equal(a.queueUsed, 0);
   assert.equal(a.queueExhausted, false);
-  assert.equal(a.queueSelected, true);
-  assert.equal(a.used, 3);
+  assert.equal(a.queueSelected, false);
+  assert.equal(a.used, 0);
 });
 
 test('reset kredit lewat: normal lagi dan terpakai kembali 0', () => {
@@ -103,7 +111,7 @@ test('akun berikutnya urutan sidebar dan melewati nonaktif', () => {
   assert.equal(nextAccount([{ id: 'x', name: 'X', disabled: true }], 'x'), null);
 });
 
-test('dua sukses antrean: queueExhausted dan centang hilang', () => {
+test('sukses mencapai batas scene: queueExhausted dan centang hilang', () => {
   const a = { queueUsed: 0, queueSelected: true };
   recordQueueSuccess(a);
   assert.ok(!a.queueExhausted);
@@ -111,6 +119,10 @@ test('dua sukses antrean: queueExhausted dan centang hilang', () => {
   assert.equal(a.queueUsed, 2);
   assert.equal(a.queueExhausted, true);
   assert.equal(a.queueSelected, false);
+  const g = { mode: 'gemini', queueUsed: 4, queueSelected: true };
+  recordQueueSuccess(g);
+  assert.equal(g.queueUsed, 5);
+  assert.equal(g.queueExhausted, true);
 });
 
 test('sanitize data lama: generateCount/creditResetAt terbaca, id ganda dibuang', () => {

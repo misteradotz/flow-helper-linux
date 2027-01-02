@@ -72,7 +72,7 @@ test('proses utama: deteksi semua akun, setelah muat/login/restore', () => {
   // halaman selesai dimuat, klik akun, cookie login, dan restore.
   assert.ok(main.includes('scheduleAllEmailDetect(1500)'));
   assert.ok(main.includes("wc.on('did-finish-load', () => scheduleEmailDetect(account.id, 1200, true))"));
-  assert.ok(main.includes('scheduleEmailDetect(id, 800)'));
+  assert.ok(main.includes('scheduleEmailDetect(account.id, 800)'));
   assert.ok(main.includes('scheduleEmailDetect(account.id, 2500)'));
   assert.ok(main.includes('scheduleAllEmailDetect(2000)'));
   // Hasil deteksi disimpan dan kartu diperbarui tanpa restart.

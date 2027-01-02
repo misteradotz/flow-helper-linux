@@ -65,7 +65,10 @@ test('sidebar/tab/status: ukuran, warna, tooltip, tombol status', () => {
 test('dialog akun + panel antrean + cara pakai 10 langkah', () => {
   for (const label of ['Contoh: Akun Pro 1', 'nama@email.com',
     'Batas generate per akun (0 = tanpa batas)', 'Akun Pro',
-    'Tanggal &amp; jam reset kredit', 'Aktifkan lagi',
+    'Tanggal &amp; jam reset kredit', 'Aktifkan lagi (kredit sudah kembali)',
+    'Batas scene antrean per akun (maksimal scene sekali jalan; default Gemini 5, Flow 2)',
+    'Reset hitungan terpakai ke 0', 'Refresh tab akun ini', 'Coba lagi scene ini',
+    'Skip akun ini, lanjut akun berikutnya',
     'Antrean Otomatis', 'Semua prompt (pisahkan tiap scene dengan baris ---)',
     'Awalan nama file', 'Nomor scene awal', 'Akun yang dipakai',
     '📁 Pilih folder', '▶ Mulai', 'Hapus akun?']) {
@@ -95,7 +98,7 @@ test('jendela 1400x860 tanpa minimum, shortcut hanya Ctrl/Cmd+B, tanpa notifikas
 test('dialog tampil penuh di atas: webview disembunyikan, dialog di tengah', () => {
   // WebContentsView native disembunyikan sungguhan, bukan hanya 0x0.
   assert.match(main, /view\.setVisible\(visible\)/);
-  assert.match(main, /const visible = id === activeId && !overlayOpen/);
+  assert.match(main, /const visible = tabId === activeTabId && !overlayOpen/);
   // Renderer menunggu overlay sebelum showModal.
   assert.match(app, /async function showDialog\(dlg\) \{[\s\S]*?await setOverlay\(true\);/);
   // Reset margin global tidak lagi membuat dialog menempel di kiri.

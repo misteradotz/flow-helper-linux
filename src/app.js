@@ -4,7 +4,8 @@
 // dan cara pakai. Semua fitur lama dipertahankan.
 const $ = id => document.getElementById(id);
 let state = {
-  accounts: [], activeId: null, openTabIds: [], outputDir: '',
+  accounts: [], activeId: null, openTabs: [], activeTabId: null,
+  openTabIds: [], outputDir: '',
   nextFileName: '', lastDownload: null, sidebarCollapsed: false,
   version: '', update: null, updateState: { phase: 'idle' },
   auto: { phase: 'idle', scenes: [], savedCount: 0, message: '', detail: '' },
@@ -26,11 +27,13 @@ if (!window.flowHelper) {
   window.flowHelper = {
     sortAccounts: a => Array.isArray(a) ? a.slice() : [],
     accountCapacity: () => 0,
+    queueLimitOf: a => a && a.mode === 'gemini' ? 5 : 2,
     modeLabel: m => m === 'gemini' ? 'Gemini' : 'Flow',
     previewQueue: () => ({ prompts: [], ready: [], capacity: 0, excess: 0,
       label: '0 prompt • 0 akun siap • kapasitas 0' }),
     formatSize: () => '',
     getState: unavailable, toggleSidebar: unavailable, activate: unavailable,
+    activateTab: unavailable, addTab: unavailable,
     nextAccount: unavailable, openMode: unavailable, closeTab: unavailable,
     setOverlay: async () => {}, setQueueOpen: async () => {},
     setWebBounds: async () => {}, addAccount: unavailable,
@@ -38,6 +41,7 @@ if (!window.flowHelper) {
     setQueueSelected: unavailable, resetAll: unavailable, pickFolder: unavailable,
     openFolder: unavailable, setNextFileName: unavailable, openExternal: unavailable,
     queueStart: unavailable, queuePause: unavailable, queueStop: unavailable,
+    queueRefresh: unavailable, queueRetry: unavailable, queueSkip: unavailable,
     backupSessions: unavailable, restorePickFile: unavailable,
     restoreSessions: unavailable, restoreCancel: async () => {},
     openBackupFolder: unavailable, checkUpdate: unavailable,
@@ -143,8 +147,9 @@ function renderAccounts() {
       (!account.disabled && account.queueExhausted ? ' exhausted' : '');
     el.title = account.name + ' • ' + window.flowHelper.modeLabel(account.mode) +
       (account.pro ? ' • Pro' : ' • Free') + ' — klik untuk membuka tab akun ini';
-    const usedText = 'Terpakai ' + (account.used || 0) + ' / ' +
-      (account.limit > 0 ? account.limit : 'tanpa batas');
+    const usedText = 'Terpakai ' + (account.used || 0) +
+      (account.limit > 0 ? ' / batas ' + account.limit : ' / tanpa batas') +
+      ' • antrean maks ' + window.flowHelper.queueLimitOf(account) + ' scene';
     el.innerHTML =
       '<div class="top"><div class="avatar">' +
         esc(account.name.trim().charAt(0).toUpperCase() || 'A') + '</div>' +
@@ -163,9 +168,14 @@ function renderAccounts() {
       '<label><input type="checkbox" data-act="credit"' +
         (account.disabled ? ' checked' : '') + '> Kredit habis</label>' +
       '<label class="queue-check"><input type="checkbox" data-act="queue"' +
-        (account.queueSelected ? ' checked' : '') + '> Pilih antrean</label>' +
+        (account.queueSelected ? ' checked' : '') +
+        ((account.queueExhausted || account.disabled) ? ' disabled' : '') +
+        '> Pilih antrean</label>' +
       '</div>' +
       '<div class="card-actions">' +
+      (account.mode === 'gemini'
+        ? '<button type="button" class="add-tab" data-act="add-tab" ' +
+          'title="Buka tab Gemini lain dengan akun yang sama">+ Tab</button>' : '') +
       '<button type="button" data-act="edit">Edit</button>' +
       '<button type="button" data-act="remove">Hapus</button></div>';
     el.addEventListener('click', async e => {
@@ -174,6 +184,11 @@ function renderAccounts() {
       const act = target && target.dataset.act;
       if (act === 'edit') { openAccountDialog(account); return; }
       if (act === 'remove') { openDeleteConfirm(account); return; }
+      if (act === 'add-tab') {
+        state = await window.flowHelper.addTab(account.id);
+        render();
+        return;
+      }
       if (act === 'credit' || act === 'queue') return; // ditangani change
       state = await window.flowHelper.activate(account.id);
       render();
@@ -195,19 +210,27 @@ function renderAccounts() {
 function renderTabs() {
   const bar = $('tabbar');
   bar.innerHTML = '';
-  for (const id of state.openTabIds || []) {
-    const account = state.accounts.find(a => a.id === id);
+  const tabs = state.openTabs && state.openTabs.length
+    ? state.openTabs
+    : (state.openTabIds || []).map(id => ({ tabId: 'tab-' + id, accountId: id }));
+  for (const tab of tabs) {
+    const account = state.accounts.find(a => a.id === tab.accountId);
     if (!account) continue;
+    const mine = tabs.filter(t => t.accountId === tab.accountId);
+    const suffix = mine.length > 1 ? ' ' + (mine.indexOf(tab) + 1) : '';
     const el = document.createElement('div');
-    el.className = 'tab' + (id === state.activeId ? ' active' : '');
-    el.title = account.name + ' • ' + window.flowHelper.modeLabel(account.mode);
-    el.innerHTML = '<span class="tname">' + esc(account.name) + '</span>' +
+    el.className = 'tab' + (tab.tabId === state.activeTabId ? ' active' : '');
+    el.title = account.name + suffix + ' • ' +
+      window.flowHelper.modeLabel(account.mode) +
+      (account.email ? ' • ' + account.email : '');
+    el.innerHTML = '<span class="tname">' + esc(account.name + suffix) + '</span>' +
       '<span class="tmode">' + esc(window.flowHelper.modeLabel(account.mode)) + '</span>' +
-      '<button type="button" class="tclose" title="Tutup tab (profil dan sesi tetap tersimpan)">×</button>';
+      '<button type="button" class="tclose" title="Tutup tab (profil dan sesi tetap tersimpan)" ' +
+      'aria-label="Tutup tab ' + esc(account.name + suffix) + '">×</button>';
     el.addEventListener('click', async e => {
       state = e.target.closest('.tclose')
-        ? await window.flowHelper.closeTab(id)
-        : await window.flowHelper.activate(id);
+        ? await window.flowHelper.closeTab(tab.tabId)
+        : await window.flowHelper.activateTab(tab.tabId);
       render();
     });
     bar.appendChild(el);
@@ -225,7 +248,7 @@ function renderStatus() {
   $('status-text').textContent = state.statusText || '';
   $('status-text').title = state.statusText || '';
   $('status-progress').textContent = state.statusProgress || '';
-  const running = state.auto.phase === 'running' || state.auto.phase === 'paused';
+  const running = ['running', 'paused', 'awaiting'].includes(state.auto.phase);
   document.body.classList.toggle('auto-running', running);
   $('status-pause').textContent = state.auto.phase === 'paused' ? '▶ Lanjut' : '⏸ Pause';
 }
@@ -243,25 +266,40 @@ function renderQueue() {
   const wrap = $('queue-accounts');
   wrap.innerHTML = '';
   for (const account of window.flowHelper.sortAccounts(state.accounts)) {
-    const row = document.createElement('label');
-    row.className = 'queue-account' + (account.disabled ? ' disabled' : '');
-    row.innerHTML = '<input type="checkbox"' +
+    const row = document.createElement('div');
+    row.className = 'queue-account' +
+      ((account.disabled || account.queueExhausted) ? ' disabled' : '');
+    row.innerHTML = '<label style="display:flex;align-items:center;gap:8px;flex:1;cursor:pointer">' +
+      '<input type="checkbox"' +
       (account.queueSelected ? ' checked' : '') +
-      (account.disabled ? ' disabled' : '') + '>' +
-      '<span>' + esc(account.name) + '</span>' +
-      '<span class="qmode">' + esc(window.flowHelper.modeLabel(account.mode)) +
-      ' • ' + (account.pro ? 'Pro' : 'Free') + '</span>' +
-      (account.disabled ? '<span class="qcredit">kredit habis</span>' : '');
+      ((account.disabled || account.queueExhausted) ? ' disabled' : '') + '>' +
+      '<span><b>' + esc(account.name) + '</b> <span class="qmode">' +
+      esc(window.flowHelper.modeLabel(account.mode)) +
+      ' • maks ' + window.flowHelper.queueLimitOf(account) + ' scene' +
+      (account.queueUsed ? ' • terpakai antrean ' + account.queueUsed : '') +
+      '</span>' +
+      (account.disabled ? ' <span class="qcredit">kredit habis</span>' : '') +
+      '</span></label>' +
+      (account.mode === 'gemini'
+        ? '<button type="button" class="add-tab" ' +
+          'title="Buka tab Gemini lain dengan akun yang sama">+ Tab</button>' : '');
     row.querySelector('input').addEventListener('change', async e => {
       state = await window.flowHelper.setQueueSelected(account.id, e.target.checked);
       render();
     });
+    const addTabBtn = row.querySelector('.add-tab');
+    if (addTabBtn) {
+      addTabBtn.addEventListener('click', async () => {
+        state = await window.flowHelper.addTab(account.id);
+        render();
+      });
+    }
     wrap.appendChild(row);
   }
   const draft = queueDraft();
   const preview = window.flowHelper.previewQueue(
     draft.text, state.accounts, state.openTabIds, draft.startNumber);
-  $('queue-preview').textContent = 'Pratinjau: ' + preview.label;
+  $('queue-preview').textContent = preview.label;
   const auto = state.auto || { scenes: [], savedCount: 0 };
   const scenes = auto.scenes && auto.scenes.length
     ? auto.scenes
@@ -270,36 +308,89 @@ function renderQueue() {
         accountName: '', detail: ''
       }));
   const total = scenes.length;
+  const done = auto.scenes && auto.scenes.length
+    ? (auto.savedCount || 0) : 0;
   const current = total
     ? Math.min(total, Math.max(1, (auto.currentIndex || 0) + 1)) : 0;
+  const phaseLabel = {
+    running: 'Berjalan', paused: 'Dijeda', awaiting: 'Berhenti total',
+    stopped: 'Dihentikan', done: 'Selesai', error: 'Berhenti aman'
+  }[auto.phase] || 'Siap';
+  const percent = total ? Math.round((done / total) * 100) : 0;
   $('queue-progress-title').textContent = total
-    ? 'Scene ' + current + '/' + total +
-      (auto.currentAccountName ? ' • ' + auto.currentAccountName : '') +
-      ' • ' + (auto.message || '')
-    : 'Belum ada prompt terdeteksi.';
-  $('queue-progress-detail').textContent = auto.detail || '';
-  const percent = total ? Math.round(((auto.savedCount || 0) / total) * 100) : 0;
+    ? 'Progres: Scene ' + current + ' dari ' + total + ' • ' + done +
+      ' tersimpan (' + percent + '%) • ' + phaseLabel +
+      (auto.currentAccountName ? ' • akun ' + auto.currentAccountName : '')
+    : 'Progres: belum ada prompt';
+  $('queue-progress-detail').textContent =
+    auto.detail || auto.message || '';
   $('queue-progress-bar').style.width = percent + '%';
   $('queue-progress-status').textContent = total
-    ? 'Tersimpan ' + (auto.savedCount || 0) + '/' + total + ' (' + percent + '%)'
+    ? 'Kapasitas akun tercentang sehat: ' +
+      (auto.capacity != null ? auto.capacity : preview.capacity) + ' scene'
     : '';
   const list = $('queue-scenes');
   list.innerHTML = '';
-  for (const scene of scenes) {
+  scenes.forEach((scene, i) => {
     const row = document.createElement('div');
     row.className = 'scene-row';
     const snippet = String(scene.prompt || '').slice(0, 110);
-    row.innerHTML = '<b>Scene ' + esc(scene.number) + '</b> • ' + esc(scene.status || 'menunggu') +
+    row.innerHTML = '<button type="button" class="copy-prompt" ' +
+      'title="Salin prompt scene ini untuk generate manual">📋 Salin prompt</button>' +
+      '<b>' + (i + 1) + '. scene-' + esc(scene.number) + '</b> — ' +
+      esc(scene.status || 'menunggu') +
       (scene.accountName ? ' • ' + esc(scene.accountName) : '') +
-      (scene.detail ? ' • ' + esc(scene.detail) : '') +
-      '<div class="snippet">' + esc(snippet) + '</div>';
+      (scene.detail ? '<div>' + esc(scene.detail) + '</div>' : '') +
+      '<div class="snippet">' + esc(snippet) +
+      (String(scene.prompt || '').length > 110 ? '…' : '') + '</div>';
+    row.querySelector('.copy-prompt').addEventListener('click', async () => {
+      const ok = await copyText(scene.prompt || '');
+      state.statusText = ok
+        ? 'Prompt scene-' + scene.number + ' tersalin. Tempel manual di tab akun bila perlu.'
+        : 'Gagal menyalin prompt scene-' + scene.number + '. Salin manual dari kotak Semua prompt.';
+      renderStatus();
+    });
     list.appendChild(row);
-  }
-  const running = auto.phase === 'running' || auto.phase === 'paused';
+  });
+  const running = ['running', 'paused', 'awaiting'].includes(auto.phase);
+  const awaiting = auto.phase === 'awaiting' && auto.awaiting;
   $('queue-start').disabled = running;
-  $('queue-pause').disabled = !running;
+  $('queue-pause').disabled = !running || !!awaiting;
   $('queue-pause').textContent = auto.phase === 'paused' ? '▶ Lanjut' : '⏸ Pause';
   $('queue-stop').disabled = !running;
+  const refreshBtn = $('queue-refresh');
+  const retryBtn = $('queue-retry');
+  const skipBtn = $('queue-skip');
+  const failedCard = !!(awaiting && awaiting.kind === 'failed-card');
+  refreshBtn.classList.toggle('show', failedCard);
+  refreshBtn.disabled = !!(awaiting && awaiting.refreshed);
+  refreshBtn.textContent = awaiting && awaiting.refreshed
+    ? '↻ Tab sudah di-refresh' : '↻ Refresh tab akun ini';
+  retryBtn.classList.toggle('show', failedCard && !!(awaiting && awaiting.refreshed));
+  skipBtn.classList.toggle('show', !!awaiting);
+  skipBtn.textContent = awaiting && awaiting.kind === 'capacity'
+    ? '▶ Lanjut (kapasitas dihitung ulang)'
+    : '⏭ Skip akun ini, lanjut akun berikutnya';
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) { /* coba cara lama di bawah */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch (_) { return false; }
 }
 
 function renderUpdate() {
@@ -374,12 +465,15 @@ async function openAccountDialog(account) {
     $('account-mode').value = account.mode === 'gemini' ? 'gemini' : 'flow';
     $('account-email').value = account.email || '';
     $('account-limit').value = account.limit || 0;
+    $('account-queue-limit').value = window.flowHelper.queueLimitOf(account);
     $('account-pro').checked = !!account.pro;
     $('account-reset').value = account.creditResetAt
       ? (account.creditResetAt.length === 10 ? account.creditResetAt + 'T00:00' : account.creditResetAt)
       : '';
-    $('account-activate').classList.toggle('show', !!account.disabled);
-    $('account-edit-note').style.display = 'block';
+    $('account-enable-wrap').style.display = account.disabled ? 'flex' : 'none';
+    $('account-enable').checked = false;
+    $('account-reset-wrap').style.display = 'flex';
+    $('account-reset-used').checked = false;
   } else {
     accountDlgMode = { type: 'add' };
     $('account-title').textContent = 'Tambah akun';
@@ -387,10 +481,11 @@ async function openAccountDialog(account) {
     $('account-mode').value = 'flow';
     $('account-email').value = '';
     $('account-limit').value = 0;
+    $('account-queue-limit').value = 2;
     $('account-pro').checked = false;
     $('account-reset').value = '';
-    $('account-activate').classList.remove('show');
-    $('account-edit-note').style.display = 'none';
+    $('account-enable-wrap').style.display = 'none';
+    $('account-reset-wrap').style.display = 'none';
   }
   await showDialog(dlg);
   $('account-name').focus();
@@ -398,13 +493,12 @@ async function openAccountDialog(account) {
 }
 $('add').addEventListener('click', () => openAccountDialog(null));
 $('account-cancel').addEventListener('click', () => closeDialog($('account-dlg')));
-$('account-activate').addEventListener('click', async () => {
-  if (!accountDlgMode || accountDlgMode.type !== 'edit') return;
-  state = await window.flowHelper.setCredit(accountDlgMode.id, false);
-  accountDlgMode.disabled = false;
-  $('account-reset').value = '';
-  $('account-activate').classList.remove('show');
-  render();
+$('account-mode').addEventListener('change', () => {
+  const el = $('account-queue-limit');
+  const cur = parseInt(el.value, 10);
+  if (!accountDlgMode || accountDlgMode.type !== 'edit' || cur === 2 || cur === 5) {
+    el.value = $('account-mode').value === 'gemini' ? 5 : 2;
+  }
 });
 $('account-save').addEventListener('click', async () => {
   const reset = $('account-reset').value;
@@ -413,9 +507,12 @@ $('account-save').addEventListener('click', async () => {
     mode: $('account-mode').value,
     email: $('account-email').value,
     limit: Number($('account-limit').value),
+    queueLimit: Number($('account-queue-limit').value),
     pro: $('account-pro').checked,
     creditResetAt: reset,
-    disabled: !!(accountDlgMode && accountDlgMode.disabled && reset)
+    disabled: !!(accountDlgMode && accountDlgMode.disabled && reset),
+    resetUsed: $('account-reset-used').checked,
+    enableAgain: $('account-enable').checked
   };
   closeDialog($('account-dlg'));
   state = accountDlgMode && accountDlgMode.type === 'edit'
@@ -470,6 +567,18 @@ $('queue-pick-folder').addEventListener('click', async () => {
 });
 $('queue-start').addEventListener('click', async () => {
   state = await window.flowHelper.queueStart(queueDraft());
+  render();
+});
+$('queue-refresh').addEventListener('click', async () => {
+  state = await window.flowHelper.queueRefresh();
+  render();
+});
+$('queue-retry').addEventListener('click', async () => {
+  state = await window.flowHelper.queueRetry();
+  render();
+});
+$('queue-skip').addEventListener('click', async () => {
+  state = await window.flowHelper.queueSkip();
   render();
 });
 $('queue-pause').addEventListener('click', async () => {

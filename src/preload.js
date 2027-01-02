@@ -8,10 +8,15 @@
 // disamakan persis dengan src/accounts.js, src/queue.js, src/update.js.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const MAX_QUEUE_PER_ACCOUNT = 2;
+// Batas scene per akun (queueLimit): bawaan Flow 2, Gemini 5, maks 99.
+function queueLimitOf(account) {
+  const v = Number(account && (account.queueLimit != null
+    ? account.queueLimit : account.sceneLimit));
+  return Number.isFinite(v) && v > 0
+    ? Math.min(99, Math.floor(v))
+    : (cleanMode(account && account.mode) === 'gemini' ? 5 : 2);
+}
 const MAX_SCENES = 500;
-const HEADING_RE = /^\s*(?:#{1,6}\s*)?scene\s+(\d+)\s*:?\s*(.*)$/i;
-const SEPARATOR_RE = /^\s*---\s*$/;
 
 function cleanCount(v) {
   const n = Number(v);
@@ -32,59 +37,66 @@ function sortAccounts(accounts) {
 }
 
 function accountCapacity(account) {
-  if (!account || account.disabled || account.queueExhausted) return 0;
-  const queueRoom = Math.max(0, MAX_QUEUE_PER_ACCOUNT - cleanCount(account.queueUsed));
+  if (!account || account.disabled) return 0;
+  const queueRoom = Math.max(0, queueLimitOf(account) - cleanCount(account.queueUsed));
   const limit = cleanLimit(account.limit);
   const limitRoom = limit > 0 ? Math.max(0, limit - cleanCount(account.used)) : Infinity;
   return Math.min(queueRoom, limitRoom);
 }
 
+function parseQueuePrompts(text) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').trim();
+  if (!raw) return [];
+  const lines = raw.split('\n');
+  const cleanBlock = b => {
+    const ls = b.trim().split('\n');
+    while (ls.length && /^\s*(?:#{1,6}\s*)?scene\s*\d+\s*[:.\-]?\s*$/i.test(ls[0])) ls.shift();
+    if (ls.length) ls[0] = ls[0].replace(/^\s*(?:#{1,6}\s*)?scene\s*\d+\s*[:.\-]\s+/i, '');
+    return ls.join('\n').trim();
+  };
+  if (lines.some(l => /^\s*---\s*$/.test(l))) {
+    return raw.split(/^\s*---\s*$/m).map(cleanBlock).filter(Boolean);
+  }
+  const heading = /^\s*(?:#{1,6}\s*)?scene\s*\d+\s*[:.\-]?\s*$/i;
+  const headingInline = /^\s*(?:#{1,6}\s*)?scene\s*\d+\s*[:.\-]\s+(.+)$/i;
+  if (lines.some(l => heading.test(l) || headingInline.test(l))) {
+    const blocks = [];
+    let cur = null;
+    for (const line of lines) {
+      const inline = line.match(headingInline);
+      if (heading.test(line)) { if (cur !== null) blocks.push(cur); cur = []; }
+      else if (inline) { if (cur !== null) blocks.push(cur); cur = [inline[1]]; }
+      else { if (cur === null) cur = []; cur.push(line); }
+    }
+    if (cur !== null) blocks.push(cur);
+    return blocks.map(b => b.join('\n').trim()).filter(Boolean);
+  }
+  return raw.split(/\n[ \t]*\n+/).map(b => b.trim()).filter(Boolean);
+}
 function parsePrompts(text, startNumber) {
   const start = Math.max(1, Math.floor(Number(startNumber)) || 1);
-  const blocks = [];
-  let current = null;
-  let nextNumber = start;
-  const flush = () => {
-    if (current && current.lines.join('\n').trim()) {
-      blocks.push({
-        number: current.number,
-        prompt: current.lines.join('\n').trim().slice(0, 8000)
-      });
-      nextNumber = current.number + 1;
-    }
-    current = null;
-  };
-  for (const line of String(text == null ? '' : text).split(/\r?\n/)) {
-    if (SEPARATOR_RE.test(line)) { flush(); continue; }
-    const heading = line.match(HEADING_RE);
-    if (heading) {
-      flush();
-      current = { number: Math.max(1, Number(heading[1])), lines: [] };
-      if (heading[2].trim()) current.lines.push(heading[2].trim());
-      continue;
-    }
-    if (!current) current = { number: nextNumber, lines: [] };
-    current.lines.push(line);
-  }
-  flush();
-  return blocks.slice(0, MAX_SCENES);
+  return parseQueuePrompts(text).slice(0, MAX_SCENES)
+    .map((prompt, i) => ({ number: start + i, prompt: prompt.slice(0, 8000) }));
 }
 
+function eligibleAccounts(accounts) {
+  return sortAccounts(accounts).filter(a =>
+    a.queueSelected && accountCapacity(a) > 0);
+}
 function readyAccounts(accounts, openTabIds) {
   const open = new Set(Array.isArray(openTabIds) ? openTabIds : []);
-  return sortAccounts(accounts).filter(a =>
-    a.queueSelected && accountCapacity(a) > 0 && open.has(a.id));
+  return eligibleAccounts(accounts).filter(a => open.has(a.id));
 }
 
 function previewQueue(text, accounts, openTabIds, startNumber) {
   const prompts = parsePrompts(text, startNumber);
-  const ready = readyAccounts(accounts, openTabIds);
+  const ready = eligibleAccounts(accounts);
   const capacity = ready.reduce((sum, a) => sum + accountCapacity(a), 0);
   const excess = Math.max(0, prompts.length - capacity);
-  let label = prompts.length + ' prompt • ' + ready.length +
-    ' akun siap • kapasitas ' + capacity;
-  if (excess > 0) label += ', ' + excess + ' kelebihan tersisa';
-  return { prompts, ready, capacity, excess, label };
+  let label = prompts.length + ' prompt terdeteksi • ' + ready.length +
+    ' akun antrean siap • kapasitas ' + capacity + ' scene';
+  if (excess > 0) label += ' • ' + excess + ' prompt melebihi kapasitas dan akan tersisa';
+  return { prompts, ready, capacity, excess, label: label + '.' };
 }
 
 function formatSize(bytes) {
@@ -98,6 +110,7 @@ contextBridge.exposeInMainWorld('flowHelper', {
   // Logika murni yang sama dengan proses utama, untuk pratinjau panel.
   sortAccounts: accounts => sortAccounts(accounts),
   accountCapacity: account => accountCapacity(account),
+  queueLimitOf: account => queueLimitOf(account),
   modeLabel: mode => modeLabel(mode),
   previewQueue: (text, accounts, openTabIds, startNumber) =>
     previewQueue(text, accounts, openTabIds, startNumber),
@@ -108,7 +121,9 @@ contextBridge.exposeInMainWorld('flowHelper', {
   activate: id => ipcRenderer.invoke('activate', id),
   nextAccount: () => ipcRenderer.invoke('next-account'),
   openMode: () => ipcRenderer.invoke('open-mode'),
-  closeTab: id => ipcRenderer.invoke('close-tab', id),
+  closeTab: tabId => ipcRenderer.invoke('close-tab', tabId),
+  activateTab: tabId => ipcRenderer.invoke('activate-tab', tabId),
+  addTab: id => ipcRenderer.invoke('add-tab', id),
   setOverlay: open => ipcRenderer.invoke('set-overlay', open),
   setQueueOpen: open => ipcRenderer.invoke('set-queue-open', open),
   setWebBounds: bounds => ipcRenderer.invoke('set-web-bounds', bounds),
@@ -125,6 +140,9 @@ contextBridge.exposeInMainWorld('flowHelper', {
   queueStart: draft => ipcRenderer.invoke('queue-start', draft),
   queuePause: () => ipcRenderer.invoke('queue-pause'),
   queueStop: () => ipcRenderer.invoke('queue-stop'),
+  queueRefresh: () => ipcRenderer.invoke('queue-refresh'),
+  queueRetry: () => ipcRenderer.invoke('queue-retry'),
+  queueSkip: () => ipcRenderer.invoke('queue-skip'),
   backupSessions: password => ipcRenderer.invoke('backup-sessions', password),
   restorePickFile: () => ipcRenderer.invoke('restore-pick-file'),
   restoreSessions: password => ipcRenderer.invoke('restore-sessions', password),

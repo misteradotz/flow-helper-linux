@@ -8,7 +8,11 @@ const COLORS = ['#2563eb', '#ea580c', '#0d9488', '#9333ea', '#dc2626', '#0891b2'
 const FLOW_URL = 'https://labs.google/fx/tools/flow';
 const GEMINI_URL = 'https://gemini.google.com/app';
 const HOME_URL = FLOW_URL;
-const MAX_QUEUE_PER_ACCOUNT = 2;
+// Batas scene antrean per akun bisa diatur per akun (queueLimit);
+// bawaan Flow 2, Gemini 5. MAX_QUEUE_PER_ACCOUNT dipertahankan sebagai
+// nama lama untuk bawaan Flow.
+const DEFAULT_QUEUE_LIMITS = { flow: 2, gemini: 5 };
+const MAX_QUEUE_PER_ACCOUNT = DEFAULT_QUEUE_LIMITS.flow;
 
 function cleanName(name, fallback) {
   const n = String(name == null ? '' : name).trim().replace(/\s+/g, ' ').slice(0, 40);
@@ -23,6 +27,17 @@ function cleanLimit(v) {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 function cleanMode(v) { return v === 'gemini' ? 'gemini' : 'flow'; }
+function defaultQueueLimit(mode) { return DEFAULT_QUEUE_LIMITS[cleanMode(mode)]; }
+// queueLimit 0/kosong/tidak valid = bawaan mode (Flow 2, Gemini 5).
+function cleanQueueLimit(v, mode) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0
+    ? Math.min(99, Math.floor(n)) : defaultQueueLimit(mode);
+}
+function queueLimitOf(account) {
+  return cleanQueueLimit(account && (account.queueLimit != null ? account.queueLimit : account.sceneLimit),
+    account && account.mode);
+}
 function modeLabel(mode) { return cleanMode(mode) === 'gemini' ? 'Gemini' : 'Flow'; }
 function accountUrl(account) {
   return cleanMode(account && account.mode) === 'gemini' ? GEMINI_URL : FLOW_URL;
@@ -73,11 +88,13 @@ function syncQuota(account) {
 function normalizeAccountInput(input) {
   const raw = input && typeof input === 'object' ? input : {};
   const creditResetAt = cleanReset(raw.creditResetAt);
+  const mode = cleanMode(raw.mode);
   return {
     name: cleanName(raw.name, 'Akun'),
-    mode: cleanMode(raw.mode),
+    mode,
     email: cleanEmail(raw.email),
     limit: cleanLimit(raw.limit),
+    queueLimit: cleanQueueLimit(raw.queueLimit != null ? raw.queueLimit : raw.sceneLimit, mode),
     pro: raw.pro === true,
     creditResetAt,
     disabled: raw.disabled === true || isResetInFuture(creditResetAt)
@@ -103,7 +120,7 @@ function createAccount(input, existing, now) {
     id: newAccountId(list, now),
     ...fields,
     used: 0,
-    queueSelected: true,
+    queueSelected: false, // seperti desktop: centang Pilih antrean manual
     queueUsed: 0,
     queueExhausted: false,
     color: COLORS[list.length % COLORS.length],
@@ -124,18 +141,23 @@ function sanitizeAccounts(raw, options) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const creditResetAt = cleanReset(item.creditResetAt || item.quotaReset);
-    const queueUsed = Math.min(MAX_QUEUE_PER_ACCOUNT, cleanCount(item.queueUsed));
-    const queueExhausted = item.queueExhausted === true || queueUsed >= MAX_QUEUE_PER_ACCOUNT;
+    const mode = item.mode === undefined ? defaultMode : cleanMode(item.mode);
+    const queueLimit = cleanQueueLimit(item.queueLimit != null ? item.queueLimit : item.sceneLimit, mode);
+    const queueUsed = Math.min(queueLimit, cleanCount(item.queueUsed));
+    // queueExhausted lama hanya dipertahankan bila jatah memang habis;
+    // batas scene yang dinaikkan membuka jatah lagi.
+    const queueExhausted = queueUsed >= queueLimit;
     out.push(syncQuota({
       id,
       name: cleanName(item.name, 'Akun ' + (out.length + 1)),
-      mode: item.mode === undefined ? defaultMode : cleanMode(item.mode),
+      mode,
       email: cleanEmail(item.email),
       limit: cleanLimit(item.limit),
+      queueLimit,
       pro: item.pro === true,
       creditResetAt,
       disabled: item.disabled === true || isResetInFuture(creditResetAt),
-      queueSelected: item.queueSelected !== false && !queueExhausted,
+      queueSelected: item.queueSelected === true && !queueExhausted,
       queueUsed,
       queueExhausted,
       used: item.used !== undefined ? item.used
@@ -158,11 +180,12 @@ function sortAccounts(accounts) {
     String(a.name).localeCompare(String(b.name), 'id', { numeric: true, sensitivity: 'base' }));
 }
 
-// Kapasitas antrean satu akun: min(2 - queueUsed, limit - used);
-// limit 0 = tanpa batas; akun nonaktif/habis jatah antrean = 0.
+// Kapasitas antrean satu akun: min(batas scene - queueUsed,
+// limit - used); limit 0 = tanpa batas; akun nonaktif/habis jatah = 0.
 function accountCapacity(account) {
-  if (!account || account.disabled || account.queueExhausted) return 0;
-  const queueRoom = Math.max(0, MAX_QUEUE_PER_ACCOUNT - cleanCount(account.queueUsed));
+  if (!account || account.disabled) return 0;
+  const queueRoom = Math.max(0, queueLimitOf(account) - cleanCount(account.queueUsed));
+  if (account.queueExhausted && queueRoom <= 0) return 0;
   const limit = cleanLimit(account.limit);
   const limitRoom = limit > 0 ? Math.max(0, limit - cleanCount(account.used)) : Infinity;
   return Math.min(queueRoom, limitRoom);
@@ -170,8 +193,9 @@ function accountCapacity(account) {
 function capacityReason(account) {
   if (!account) return 'Akun tidak ditemukan.';
   if (account.disabled) return 'Kredit ' + account.name + ' habis, akun nonaktif.';
-  if (account.queueExhausted || cleanCount(account.queueUsed) >= MAX_QUEUE_PER_ACCOUNT) {
-    return account.name + ' sudah ' + MAX_QUEUE_PER_ACCOUNT + ' sukses antrean, jatahnya habis.';
+  if (cleanCount(account.queueUsed) >= queueLimitOf(account)) {
+    return account.name + ' sudah ' + queueLimitOf(account) +
+      ' sukses antrean (batas scene akun ini), jatahnya habis.';
   }
   if (cleanLimit(account.limit) > 0 && cleanCount(account.used) >= cleanLimit(account.limit)) {
     return account.name + ' sudah mencapai batas generate ' + account.limit + '.';
@@ -200,18 +224,18 @@ function setCreditExhausted(account, checked) {
   }
   return account;
 }
-// Reset / Aktifkan Semua: semua akun aktif lagi, centang kredit habis
-// dibersihkan, jatah antrean (queueUsed/queueExhausted) mulai dari nol,
-// dan akun berkapasitas dipilih lagi untuk antrean. Hitungan terpakai
-// terhadap batas generate tidak diubah.
+// Reset / Aktifkan Semua (desktop terbaru): semua akun aktif lagi,
+// centang pilihan antrean dibersihkan, jatah antrean mulai dari nol,
+// dan hitungan terpakai kembali 0. Batas scene/generate tidak berubah.
 function resetAllAccounts(accounts) {
   for (const account of Array.isArray(accounts) ? accounts : []) {
-    account.disabled = false;
-    account.creditResetAt = '';
+    account.queueSelected = false;
     account.queueUsed = 0;
     account.queueExhausted = false;
+    account.disabled = false;
+    account.creditResetAt = '';
+    account.used = 0;
     syncQuota(account);
-    account.queueSelected = accountCapacity(account) > 0;
   }
   return accounts;
 }
@@ -227,7 +251,6 @@ function applyCreditResets(accounts, now) {
       account.creditResetAt = '';
       account.used = 0;
       syncQuota(account);
-      account.queueSelected = accountCapacity(account) > 0;
       changed++;
     }
   }
@@ -235,17 +258,19 @@ function applyCreditResets(accounts, now) {
 }
 // Akun berikutnya mengikuti urutan sidebar, melewati akun nonaktif.
 function nextAccount(accounts, activeId) {
-  const sorted = sortAccounts(accounts).filter(a => !a.disabled);
+  const sorted = sortAccounts(accounts).filter(a =>
+    !a.disabled && !(cleanLimit(a.limit) > 0 && cleanCount(a.used) >= cleanLimit(a.limit)));
   if (!sorted.length) return null;
   const idx = sorted.findIndex(a => a.id === activeId);
   return sorted[(idx + 1) % sorted.length];
 }
-// Sukses antrean tercatat: queueUsed naik; dua sukses = queueExhausted,
-// tampil abu dan centang Pilih antrean hilang.
+// Sukses antrean tercatat: queueUsed naik; mencapai batas scene akun
+// (bawaan Flow 2/Gemini 5) = queueExhausted, tampil abu, centang hilang.
 function recordQueueSuccess(account) {
   if (!account) return account;
-  account.queueUsed = Math.min(MAX_QUEUE_PER_ACCOUNT, cleanCount(account.queueUsed) + 1);
-  if (account.queueUsed >= MAX_QUEUE_PER_ACCOUNT) {
+  const cap = queueLimitOf(account);
+  account.queueUsed = Math.min(cap, cleanCount(account.queueUsed) + 1);
+  if (account.queueUsed >= cap) {
     account.queueExhausted = true;
     account.queueSelected = false;
   }
@@ -263,6 +288,7 @@ function partitionFor(account) {
 
 module.exports = {
   COLORS, FLOW_URL, GEMINI_URL, HOME_URL, MAX_QUEUE_PER_ACCOUNT,
+  DEFAULT_QUEUE_LIMITS, defaultQueueLimit, cleanQueueLimit, queueLimitOf,
   createAccount, partitionFor, sanitizeAccounts, cleanName, syncQuota,
   cleanCount, cleanDate, cleanLimit, cleanMode, cleanEmail, cleanReset,
   modeLabel, accountUrl, normalizeAccountInput, sortAccounts,

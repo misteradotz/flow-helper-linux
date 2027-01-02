@@ -1,9 +1,11 @@
 'use strict';
-// Flow Helper Linux (Electron), disamakan dengan Desktop v1.0.15:
-// titlebar + ribbon Akun/Sesi/Bantuan, sidebar kartu akun, tab per akun
-// dengan partition persisten, bar status, panel Antrean Otomatis,
-// backup/restore .mmabak, dan cek update. Tanpa notifikasi/suara OS,
-// shortcut hanya Ctrl/Cmd+B.
+// Flow Helper Linux (Electron), disamakan dengan desktop terbaru
+// (snapshot source 2 Jan 2027; versi Linux tetap 1.0.15 timpa):
+// toolbar ringkas tanpa scroll, sidebar kartu akun, tab per akun +
+// tab tambahan akun Gemini yang sama dengan partition persisten
+// persist:flow-<id> (folder data lama dipertahankan), bar status,
+// panel Antrean Otomatis, backup/restore .mmabak, dan cek update
+// tombol aplikasi. Tanpa notifikasi/suara OS, shortcut Ctrl/Cmd+B.
 const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Menu, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -12,28 +14,31 @@ const {
   createAccount, partitionFor, sanitizeAccounts, syncQuota,
   normalizeAccountInput, modeLabel, accountUrl, sortAccounts,
   setQueueSelected, setCreditExhausted, resetAllAccounts,
-  applyCreditResets, nextAccount, recordQueueSuccess
+  applyCreditResets, nextAccount, recordQueueSuccess, queueLimitOf
 } = accountsLogic;
-const { validateStart, readyAccounts } = require('./queue');
+const { validateStart, eligibleAccounts, queueCapacity } = require('./queue');
 const { checkForUpdate, checkForSourceUpdate, applySourceUpdate, readInstalledCommit,
   relaunchArgs, downloadFile, safeFileName, installPlan } = require('./update');
 const { execFile } = require('child_process');
 const { encryptBackup, decryptBackup, buildPayload, cookieToSetDetails, planRestore,
   backupFileName, ensureMmabakExtension } = require('./backup');
 const { normalizeSidebarCollapsed, contentBounds, sanitizeWebBounds } = require('./sidebar');
-const { sanitizeTabIds, openTab, closeTab, canCloseTab } = require('./tabs');
+const { sanitizeTabs, ensureAccountTab, addAccountTab, closeTabById,
+  canCloseTabById, chooseTabForScene, tabsForAccount, openAccountIds } = require('./tabs');
 const { migrateUserData } = require('./userdata');
 const { persistentDetails } = require('./session-persist');
 const autoLogic = require('./auto');
 const { inspectScript, pasteScript, clickGenerateScript, pressEnterScript,
-  clickDownloadScript } = require('./auto-page');
+  mediaBaselineScript, geminiNewChatScript, downloadResultScript } = require('./auto-page');
 const { LIST_ACCOUNTS_URLS, parseListAccounts, pickEmailCandidate,
   applyDetectedEmail, emailScanScript } = require('./email-detect');
 
 let win = null;
 let accounts = [];
 let activeId = null;
-let openTabIds = [];
+let openTabs = []; // [{tabId, accountId}] termasuk tab tambahan akun sama
+let activeTabId = null;
+let openTabIds = []; // turunan unik accountId dari openTabs
 let outputDir = null;
 let nextFileName = '';
 let lastDownload = null;
@@ -49,7 +54,7 @@ let downloadedInstaller = null;
 let sourceUpdateReady = false;
 const APP_DIR = path.join(__dirname, '..');
 let pendingRestorePath = null;
-const views = new Map(); // accountId -> WebContentsView, tab lain hidup tersembunyi
+const views = new Map(); // tabId -> WebContentsView, tab lain hidup tersembunyi
 const wiredSessions = new Set();
 const emailDetectInFlight = new Set();
 const emailDetectTimers = new Map();
@@ -57,6 +62,7 @@ const emailDetectLast = new Map();
 const emailDetectAttempts = new Map();
 let auto = autoLogic.createAutoState();
 let autoControl = null;
+let autoStarting = false;
 let downloadExpectation = null;
 let savedSettings = {};
 
@@ -91,7 +97,8 @@ function saveSettings() {
   try {
     fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
     fs.writeFileSync(settingsFile(), JSON.stringify({
-      activeId, openTabIds, outputDir, nextFileName, lastDownload, sidebarCollapsed
+      activeId, openTabs, activeTabId, openTabIds,
+      outputDir, nextFileName, lastDownload, sidebarCollapsed
     }, null, 2));
   } catch (err) { console.error('Gagal menyimpan pengaturan:', err); }
 }
@@ -106,10 +113,16 @@ function loadAccounts() {
     saveAccounts();
   }
   applyCreditResets(accounts);
-  openTabIds = sanitizeTabIds(savedSettings.openTabIds || savedSettings.tabIds, accounts);
-  activeId = accounts.some(a => a.id === savedSettings.activeId)
+  const wantedActive = accounts.some(a => a.id === savedSettings.activeId)
     ? savedSettings.activeId : sortAccounts(accounts)[0].id;
-  if (!openTabIds.includes(activeId)) openTabIds = openTab(openTabIds, activeId);
+  const restoredTabs = sanitizeTabs(
+    savedSettings.openTabs,
+    savedSettings.openTabIds || savedSettings.tabIds,
+    accounts, wantedActive, savedSettings.activeTabId);
+  openTabs = restoredTabs.tabs;
+  activeTabId = restoredTabs.activeTabId;
+  activeId = restoredTabs.activeId || wantedActive;
+  openTabIds = restoredTabs.openTabIds;
 }
 function saveAccounts() {
   try {
@@ -118,9 +131,11 @@ function saveAccounts() {
   } catch (err) { console.error('Gagal menyimpan daftar akun:', err); }
 }
 
+function syncOpenTabIds() { openTabIds = openAccountIds(openTabs); }
 function publicState() {
   return {
-    accounts, activeId, openTabIds, outputDir, nextFileName, lastDownload,
+    accounts, activeId, openTabs, activeTabId, openTabIds,
+    outputDir, nextFileName, lastDownload,
     sidebarCollapsed, version: app.getVersion(),
     update: pendingUpdate, updateState, auto, statusText, statusProgress
   };
@@ -139,11 +154,12 @@ function layout() {
   const bounds = sanitizeWebBounds(measuredWebBounds, w, h) || contentBounds({
     width: w, height: h, sidebarCollapsed, overlay: overlayOpen, queueOpen
   });
-  for (const [id, view] of views) {
+  for (const [tabId, view] of views) {
     // WebContentsView adalah tampilan native di atas renderer: bounds
     // 0x0 saja tidak cukup di Linux/ChromeOS (halaman tetap menutupi
-    // dialog), jadi tampilannya benar-benar disembunyikan.
-    const visible = id === activeId && !overlayOpen;
+    // dialog), jadi tampilannya benar-benar disembunyikan. Tab lain
+    // (termasuk tab tambahan akun sama) tetap hidup tersembunyi.
+    const visible = tabId === activeTabId && !overlayOpen;
     if (typeof view.setVisible === 'function') view.setVisible(visible);
     if (visible) view.setBounds(bounds);
     else view.setBounds({ x: bounds.x, y: bounds.y, width: 0, height: 0 });
@@ -310,7 +326,9 @@ async function fetchSessionEmail(account) {
   return '';
 }
 async function scanViewEmail(account) {
-  const view = views.get(account.id);
+  const tab = tabsForAccount(openTabs, account.id)
+    .find(t => views.has(t.tabId));
+  const view = tab ? views.get(tab.tabId) : null;
   if (!view || view.webContents.isDestroyed()) return '';
   const url = view.webContents.getURL() || '';
   if (!/^https:\/\/([^/]+\.)?google\.(com|co\.id)\//.test(url) &&
@@ -370,57 +388,105 @@ function scheduleAllEmailDetect(delay) {
   for (const account of accounts) scheduleEmailDetect(account.id, delay || 0, true);
 }
 
-function getOrCreateView(account) {
-  let view = views.get(account.id);
+function getOrCreateView(tab) {
+  let view = views.get(tab.tabId);
   if (view) return view;
+  const account = accounts.find(a => a.id === tab.accountId);
+  if (!account) return null;
   ensureSession(account);
   view = new WebContentsView({
     webPreferences: {
+      // Tab tambahan akun yang sama memakai partition/sesi yang sama.
       partition: partitionFor(account), contextIsolation: true,
       nodeIntegration: false, sandbox: true
     }
   });
-  views.set(account.id, view);
+  views.set(tab.tabId, view);
   win.contentView.addChildView(view);
   wireWebContents(view.webContents, account);
   view.webContents.loadURL(accountUrl(account));
   return view;
 }
-function activate(id, reload, focusView) {
-  const account = accounts.find(a => a.id === id);
+function viewForTab(tabId) {
+  const view = views.get(tabId);
+  return view && !view.webContents.isDestroyed() ? view : null;
+}
+function activateTab(tabId, reload, focusView) {
+  const tab = openTabs.find(t => t.tabId === tabId);
+  if (!tab) return publicState();
+  const account = accounts.find(a => a.id === tab.accountId);
   if (!account) return publicState();
-  activeId = id;
-  openTabIds = openTab(openTabIds, id);
+  activeTabId = tab.tabId;
+  activeId = account.id;
+  syncOpenTabIds();
   account.lastOpenedAt = new Date().toISOString();
   saveAccounts();
   saveSettings();
-  const view = getOrCreateView(account);
-  if (reload) view.webContents.loadURL(accountUrl(account));
+  const view = getOrCreateView(tab);
+  if (view && reload) view.webContents.loadURL(accountUrl(account));
   layout();
   // Startup tidak mencuri fokus dari toolbar aplikasi. Klik akun/tab
   // tetap memfokuskan halaman seperti sebelumnya.
-  if (!overlayOpen && focusView !== false) view.webContents.focus();
-  scheduleEmailDetect(id, 800);
+  if (view && !overlayOpen && focusView !== false) view.webContents.focus();
+  scheduleEmailDetect(account.id, 800);
   pushState();
   return publicState();
 }
-function closeView(id) {
-  const view = views.get(id);
+// Klik kartu akun: buka/aktifkan tab akun itu (tab yang sudah ada
+// dipakai lagi, tidak membuat tab ganda).
+function activate(id, reload, focusView) {
+  const account = accounts.find(a => a.id === id);
+  if (!account) return publicState();
+  const result = ensureAccountTab(openTabs, id, activeTabId);
+  openTabs = result.tabs;
+  return activateTab(result.tab.tabId, reload, focusView);
+}
+// Tombol + Tab (khusus Gemini seperti desktop): tab tambahan akun
+// yang sama, sesi sama, tab profil tetap bisa diklik manual.
+function addTab(id) {
+  const account = accounts.find(a => a.id === id);
+  if (!account) return publicState();
+  if (account.mode !== 'gemini') {
+    setStatus('Tab tambahan akun yang sama hanya untuk mode Gemini. Mode Flow tetap satu tab per akun.');
+    return publicState();
+  }
+  const result = addAccountTab(openTabs, id);
+  openTabs = result.tabs;
+  const state = activateTab(result.tab.tabId);
+  setStatus('Tab Gemini tambahan dibuka untuk ' + account.name +
+    ' (akun sama, sesi sama). Tab profil tetap bisa diklik manual.');
+  return state;
+}
+function closeView(tabId) {
+  const view = views.get(tabId);
   if (!view) return;
   try { win.contentView.removeChildView(view); } catch (_) { /* abaikan */ }
   try { view.webContents.close(); } catch (_) { /* abaikan */ }
-  views.delete(id);
+  views.delete(tabId);
 }
-function closeAccountTab(id) {
-  const check = canCloseTab(openTabIds, id, auto);
+function closeAccountViews(id) {
+  for (const tab of tabsForAccount(openTabs, id)) closeView(tab.tabId);
+}
+function closeAccountTab(tabId) {
+  const check = canCloseTabById(openTabs, tabId, auto);
   if (!check.ok) { setStatus(check.reason); return publicState(); }
-  closeView(id);
-  const result = closeTab(openTabIds, id, activeId);
-  openTabIds = result.tabs;
-  if (result.activeId && result.activeId !== activeId) return activate(result.activeId);
+  const closing = openTabs.find(t => t.tabId === tabId);
+  closeView(tabId); // hanya tabnya; profil dan sesi tetap tersimpan
+  const result = closeTabById(openTabs, tabId, activeTabId);
+  openTabs = result.tabs;
+  syncOpenTabIds();
+  const account = closing && accounts.find(a => a.id === closing.accountId);
+  if (result.activeTabId && result.activeTabId !== activeTabId) {
+    const state = activateTab(result.activeTabId);
+    setStatus('Tab ' + (account ? account.name : 'profil') +
+      ' ditutup. Profil dan sesinya tetap tersimpan; klik profilnya untuk membuka lagi.');
+    return state;
+  }
   saveSettings();
   layout();
   pushState();
+  setStatus('Tab ' + (account ? account.name : 'profil') +
+    ' ditutup. Profil dan sesinya tetap tersimpan; klik profilnya untuk membuka lagi.');
   return publicState();
 }
 
@@ -453,8 +519,10 @@ function createWindow() {
   win.webContents.once('did-finish-load', () => {
     overlayOpen = false;
     queueOpen = false;
+    // Semua tab yang dipulihkan dibuat lagi; tab lain hidup tersembunyi.
+    for (const tab of openTabs) getOrCreateView(tab);
     layout();
-    activate(activeId, false, false);
+    activateTab(activeTabId, false, false);
     runUpdateCheck(false);
   });
   win.on('closed', () => { win = null; });
@@ -500,6 +568,7 @@ async function startSourceUpdate() {
     const result = await applySourceUpdate({
       appDir: APP_DIR,
       commit: pendingUpdate.commit,
+      expectedVersion: pendingUpdate.version || null,
       onProgress: percent => {
         updateState = { ...updateState, percent };
         pushState();
@@ -659,7 +728,7 @@ async function restoreSessions(password) {
   }
   let installed = 0, failed = 0, skipped = 0;
   for (const entry of entries) {
-    closeView(entry.account.id);
+    closeAccountViews(entry.account.id);
     const ses = session.fromPartition(partitionFor(entry.account));
     try { await ses.clearStorageData(); } catch (_) { /* abaikan */ }
     try { await ses.clearCache(); } catch (_) { /* abaikan */ }
@@ -676,14 +745,17 @@ async function restoreSessions(password) {
     if (idx >= 0) accounts[idx] = entry.account; else accounts.push(entry.account);
   }
   if (removeDefault) {
-    closeView(removeDefault.id);
+    closeAccountViews(removeDefault.id);
     accounts = accounts.filter(a => a.id !== removeDefault.id);
-    openTabIds = openTabIds.filter(id => id !== removeDefault.id);
+    openTabs = openTabs.filter(t => t.accountId !== removeDefault.id);
+    syncOpenTabIds();
   }
   applyCreditResets(accounts);
   saveAccounts();
   pendingRestorePath = null;
-  // Webview akun hasil restore dimuat ulang dari sesi yang baru dipasang.
+  // Webview akun hasil restore dimuat ulang dari sesi yang baru dipasang;
+  // semua tab terbuka dibuat lagi agar tab tersembunyi tetap hidup.
+  for (const tab of openTabs) getOrCreateView(tab);
   activate(entries[0].account.id, true);
   scheduleAllEmailDetect(2000);
   const truncated = stats.profilesTruncated + stats.sessionsTruncated +
@@ -736,7 +808,12 @@ async function openFolder() {
 
 // ---------- Antrean Otomatis ----------
 class AutoStop extends Error {}
-class AutoFail extends Error {}
+class AutoFail extends Error {
+  constructor(message, options) {
+    super(message);
+    this.failedCard = !!(options && options.failedCard);
+  }
+}
 function checkStop(control) { if (control.stop) throw new AutoStop('dihentikan'); }
 async function sleepAuto(control, ms) {
   let left = ms;
@@ -752,6 +829,7 @@ async function sleepAuto(control, ms) {
 function setAutoMessage(message, detail) {
   auto.message = message || '';
   auto.detail = detail || '';
+  auto.capacity = queueCapacity(accounts);
   setStatus(message, autoLogic.autoProgressText(auto));
 }
 async function inspectView(view) {
@@ -760,110 +838,174 @@ async function inspectView(view) {
 }
 function pageBlockReason(state, account) {
   if (state === 'login') {
-    return 'Login terdeteksi di tab ' + account.name + '. Login manual dulu, lalu klik Mulai lagi.';
+    return 'Tab ' + account.name + ' minta login. Login dulu di tab itu, siapkan area kerjanya, lalu mulai lagi.';
   }
   if (state === 'captcha') {
-    return 'Captcha terdeteksi di tab ' + account.name + '. Selesaikan captcha manual, lalu klik Mulai lagi.';
+    return 'Tab ' + account.name + ' minta captcha/verifikasi. Selesaikan dulu di tab itu, lalu mulai lagi.';
   }
   if (state === 'credit') {
-    return 'Kredit ' + account.name + ' habis, akun dinonaktifkan.';
+    return 'Kredit ' + account.name + ' habis terdeteksi di tabnya.';
   }
   return '';
 }
 function disableForCredit(account) {
   account.disabled = true;
-  account.queueSelected = false;
   saveAccounts();
+  pushState();
+}
+// File hasil hanya dianggap tersimpan bila benar-benar ada di folder
+// hasil dan ukurannya > 0; selain itu antrean menunggu unduh manual.
+function verifySavedFile(result) {
+  try {
+    return !!(result && result.ok && result.path &&
+      fs.statSync(result.path).size > 0);
+  } catch (_) { return false; }
+}
+function armDownloadExpectation(account, scene, prefix, manual) {
+  const expectation = {
+    accountId: account.id, sceneNumber: scene.number, prefix,
+    claimed: false, item: null, resolve: null, manual: !!manual
+  };
+  downloadExpectation = expectation;
+  expectation.promise = new Promise(resolve => { expectation.resolve = resolve; });
+  return expectation;
 }
 
 // Tunggu unduh manual: pengguna mengunduh hasil sendiri dari tab mana
-// pun milik akun itu; file tetap diganti nama scene dan antrean lanjut
-// setelah tersimpan. Pause/Stop tetap bekerja.
+// pun milik akun itu; file diganti nama scene dan antrean lanjut
+// setelah file terverifikasi tersimpan. Unduhan yang gagal/terputus
+// tidak membatalkan antrean: nama disiapkan lagi dan tetap menunggu.
+// Pause/Stop tetap bekerja, tab profil tetap bisa diklik manual.
 async function waitManualDownload(control, account, scene, prefix, reason) {
-  scene.status = 'menunggu unduh manual';
+  scene.status = 'menunggu unduh';
   scene.detail = reason;
-  setAutoMessage('Menunggu unduh manual scene ' + scene.number + ' di tab ' +
-    account.name + '. Download hasil yang benar, antrean lanjut setelah tersimpan.', reason);
-  const expectation = {
-    accountId: account.id, sceneNumber: scene.number, prefix,
-    claimed: false, item: null, resolve: null, manual: true
-  };
-  downloadExpectation = expectation;
-  const downloaded = new Promise(resolve => { expectation.resolve = resolve; });
-  try {
-    for (;;) {
-      checkStop(control);
-      const result = await Promise.race([
-        downloaded,
-        new Promise(r => setTimeout(() => r(null), 500))
-      ]);
-      if (result) {
-        while (control.paused) { checkStop(control); await new Promise(r => setTimeout(r, 250)); }
-        if (!result.ok) throw new AutoFail('Unduh manual scene ' + scene.number + ' ' + result.state + '.');
-        return { ...result, manual: true };
+  const how = account.mode === 'gemini'
+    ? 'klik tombol Download video pada hasil video di chat Gemini'
+    : 'klik titik tiga kartu hasil → Download → 720p → Ukuran asli';
+  setAutoMessage('Menunggu unduh manual scene-' + scene.number + ' di akun ' +
+    account.name + ' — ' + how + ' di tab itu. Antrean menunggu file masuk ' +
+    outputDir + ' sebelum lanjut; aplikasi tidak memaksa klik unduh. ' +
+    'Pause/Stop tetap bisa dipakai, tab profil tetap bisa diklik manual.', reason);
+  for (;;) {
+    const expectation = armDownloadExpectation(account, scene, prefix, true);
+    try {
+      for (;;) {
+        checkStop(control);
+        const result = await Promise.race([
+          expectation.promise,
+          new Promise(r => setTimeout(() => r(null), 500))
+        ]);
+        if (!result) continue;
+        while (control.paused) {
+          checkStop(control);
+          await new Promise(r => setTimeout(r, 250));
+        }
+        if (verifySavedFile(result)) return { ...result, manual: true };
+        scene.detail = 'Unduhan scene-' + scene.number + ' ' +
+          (result.state || 'tidak terverifikasi tersimpan') +
+          '. Nama file disiapkan lagi — Menunggu unduh manual scene-' +
+          scene.number + ' di akun ' + account.name + ', ' + how +
+          '; antrean tetap menunggu file masuk folder hasil.';
+        setAutoMessage(scene.detail, reason);
+        break; // siapkan expectation baru, tetap menunggu
       }
+    } finally {
+      if (downloadExpectation === expectation) downloadExpectation = null;
     }
-  } finally {
-    if (downloadExpectation === expectation) downloadExpectation = null;
   }
 }
 
-async function processScene(control, account, scene, prefix) {
-  scene.status = 'berjalan';
-  scene.accountId = account.id;
-  scene.accountName = account.name;
-  scene.detail = '';
-  auto.currentAccountId = account.id;
-  auto.currentAccountName = account.name;
-  activate(account.id);
-  const view = views.get(account.id);
-  if (!view) throw new AutoFail('Tab ' + account.name + ' tidak terbuka.');
-  const wc = view.webContents;
-  setAutoMessage('Scene ' + scene.number + ' di ' + account.name + ': memeriksa halaman siap…');
-  if (wc.isLoading()) {
-    await Promise.race([
-      new Promise(r => wc.once('did-stop-loading', r)),
-      sleepAuto(control, autoLogic.PRECHECK_MS)
-    ]);
-  }
-
-  // Pracek + periksa siap maks 10 detik: login/captcha/kredit berhenti
-  // dengan alasan persis, prompt tidak terbaca juga berhenti.
-  const readyDeadline = Date.now() + autoLogic.READY_TIMEOUT_MS;
+async function waitPageReady(control, view, account, scene, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
   let info = null;
   for (;;) {
     checkStop(control);
     if (control.paused) { await sleepAuto(control, 500); continue; }
     info = await inspectView(view);
     const pageState = info ? autoLogic.detectPageState(info) : 'ready';
+    if (pageState === 'failed-card') {
+      throw new AutoFail('Generate GAGAL di ' + account.name +
+        ': aktivitas yang tidak biasa terdeteksi (kartu Gagal). ' +
+        'Antrean berhenti total, tidak retry.', { failedCard: true });
+    }
     if (pageState !== 'ready') {
       if (pageState === 'credit') disableForCredit(account);
-      throw new AutoFail(pageBlockReason(pageState, account));
+      throw new AutoFail(pageBlockReason(pageState, account) +
+        ' (scene-' + scene.number + ' / ' + account.name + ')');
     }
-    if (info && info.hasPrompt && info.generateReady) break;
-    if (Date.now() > readyDeadline) {
+    if (info && info.hasPrompt && info.generateReady) return info;
+    if (Date.now() > deadline) {
       if (!info || !info.hasPrompt) {
-        throw new AutoFail('Prompt tidak terbaca di tab ' + account.name +
-          ' (kotak prompt skor di bawah 90 atau ambigu). Buka New Project manual, lalu Mulai lagi.');
+        throw new AutoFail('Tab ' + account.name +
+          ' belum disiapkan area kerjanya (kotak prompt tidak terbaca). Klik tab ' +
+          account.name + ', klik New Project sendiri sampai kotak prompt siap, ' +
+          'lalu mulai lagi. Aplikasi tidak membuka/navigasi halaman sendiri. ' +
+          '(scene-' + scene.number + ' / ' + account.name + ')');
       }
       throw new AutoFail('Tombol Generate tidak terbaca di tab ' + account.name +
-        ' (skor di bawah 90, ambigu, atau tidak aktif).');
+        ' (skor di bawah 90, ambigu, atau tidak aktif). ' +
+        '(scene-' + scene.number + ' / ' + account.name + ')');
     }
     await sleepAuto(control, 500);
   }
-  const beforeKeys = (info.downloads || []).map(d => d.key);
-  const beforeMedia = info.mediaKeys || [];
+}
 
+async function processScene(control, account, tab, scene, prefix) {
+  scene.status = 'generate';
+  scene.accountId = account.id;
+  scene.accountName = account.name;
+  scene.detail = '';
+  auto.currentAccountId = account.id;
+  auto.currentAccountName = account.name;
+  auto.currentTabId = tab.tabId;
+  activateTab(tab.tabId);
+  const view = viewForTab(tab.tabId);
+  if (!view) throw new AutoFail('Tab ' + account.name + ' belum terbuka.');
+  const wc = view.webContents;
+  setAutoMessage('Memeriksa kotak prompt scene-' + scene.number +
+    ' di tab ' + account.name + '…');
+  if (wc.isLoading()) {
+    await Promise.race([
+      new Promise(r => wc.once('did-stop-loading', r)),
+      sleepAuto(control, autoLogic.PRECHECK_MS)
+    ]);
+  }
+  await waitPageReady(control, view, account, scene, autoLogic.READY_TIMEOUT_MS);
+
+  // Gemini: tiap scene chat baru terpisah (satu scene satu chat).
+  if (account.mode === 'gemini') {
+    setAutoMessage('Mode Gemini: membuka chat baru terpisah untuk scene-' +
+      scene.number + ' di ' + account.name +
+      ' (satu scene satu chat, agar video tidak gabung)…');
+    let nc = null;
+    try { nc = await wc.executeJavaScript(geminiNewChatScript(), true); }
+    catch (_) { nc = null; }
+    checkStop(control);
+    if (!nc || !nc.ok) {
+      throw new AutoFail('Chat baru Gemini untuk scene-' + scene.number +
+        ' gagal: ' + ((nc && nc.reason) || 'tidak terbaca') +
+        '. Antrean berhenti aman; buka chat baru manual di tab ' +
+        account.name + ' lalu mulai lagi. Scene tidak ditandai selesai.');
+    }
+    await waitPageReady(control, view, account, scene, 8000);
+  }
+
+  let baseline = { srcs: [], dlCount: 0 };
+  try { baseline = await wc.executeJavaScript(mediaBaselineScript(), true) || baseline; }
+  catch (_) { /* baseline kosong */ }
+
+  setAutoMessage('Paste prompt dan klik Generate scene-' + scene.number +
+    ' di ' + account.name + '…');
   let pasted = null;
   try { pasted = await wc.executeJavaScript(pasteScript(scene.prompt), true); }
   catch (_) { pasted = null; }
   if (!pasted || !pasted.ok) {
     throw new AutoFail((pasted && pasted.reason) ||
-      'Prompt scene ' + scene.number + ' tidak terverifikasi di kotak prompt ' + account.name + '.');
+      'Prompt scene-' + scene.number + ' tidak terverifikasi di kotak prompt ' + account.name + '.');
   }
 
-  // Klik Generate tepat sekali; bila tidak terverifikasi, fallback Enter
-  // sekali. Terpakai hanya naik setelah Generate terverifikasi.
+  // Klik Generate tepat sekali; bila tidak terverifikasi, fallback
+  // Enter sekali. Terpakai hanya naik setelah Generate terverifikasi.
   let clicked = null;
   try { clicked = await wc.executeJavaScript(clickGenerateScript(), true); }
   catch (_) { clicked = null; }
@@ -888,185 +1030,316 @@ async function processScene(control, account, scene, prefix) {
     verified = await verifyGenerate();
   }
   if (!verified) {
-    throw new AutoFail('Klik Generate scene ' + scene.number +
+    throw new AutoFail('Klik Generate scene-' + scene.number +
       ' tidak terverifikasi di tab ' + account.name + '. Antrean berhenti aman.');
   }
   account.used = (account.used || 0) + 1;
   syncQuota(account);
   saveAccounts();
-  scene.detail = 'Generate terverifikasi, menunggu hasil…';
-  setAutoMessage('Scene ' + scene.number + ' generate di ' + account.name + ', menunggu hasil…');
+  scene.detail = 'Generate berjalan, menunggu hasil…';
+  setAutoMessage('Generate scene-' + scene.number + ' berjalan di ' +
+    account.name + '. Menunggu hasil tampil…');
 
-  // Tunggu hasil maks 10 menit, cek tiap 3 detik.
+  // Tunggu hasil maks 10 menit, cek tiap 3 detik. Probe unduh tanpa
+  // klik dulu; langkah tidak terbaca langsung menunggu unduh manual
+  // menyebut langkahnya, tanpa tebakan/klik berulang.
   const deadline = Date.now() + autoLogic.GENERATE_TIMEOUT_MS;
-  let unclearSince = null;
-  let sawGenerating = false;
   for (;;) {
+    await sleepAuto(control, autoLogic.POLL_MS);
     checkStop(control);
-    if (control.paused) { await sleepAuto(control, 500); continue; }
-    info = await inspectView(view);
+    const info = await inspectView(view);
     const pageState = info ? autoLogic.detectPageState(info) : 'ready';
+    if (pageState === 'failed-card') {
+      throw new AutoFail('Generate GAGAL di ' + account.name +
+        ': aktivitas yang tidak biasa terdeteksi (kartu Gagal). ' +
+        'Antrean berhenti total, tidak retry.', { failedCard: true });
+    }
     if (pageState !== 'ready') {
       if (pageState === 'credit') disableForCredit(account);
       throw new AutoFail(pageBlockReason(pageState, account));
     }
-    if (info && info.generating) sawGenerating = true;
-    const verdict = autoLogic.clearDownloadCandidate(
-      beforeKeys, info && info.downloads ? info.downloads : [],
-      beforeMedia, info && info.mediaKeys ? info.mediaKeys : []);
-    if (verdict.clear && !(info && info.generating)) {
-      scene.detail = 'Hasil jelas, download otomatis sekali…';
-      setAutoMessage('Scene ' + scene.number + ' selesai dibuat, download otomatis sekali…');
-      const expectation = {
-        accountId: account.id, sceneNumber: scene.number, prefix,
-        claimed: false, item: null, resolve: null, manual: false
-      };
-      downloadExpectation = expectation;
-      const downloaded = new Promise(resolve => { expectation.resolve = resolve; });
-      let clickResult = null;
+    let probe = null;
+    try {
+      probe = await wc.executeJavaScript(downloadResultScript({
+        mode: account.mode, baseline, probeOnly: true
+      }), true);
+    } catch (_) { probe = null; }
+    if (probe && probe.canDownload) {
+      scene.status = 'menunggu unduh';
+      const expectation = armDownloadExpectation(account, scene, prefix, false);
+      let dl = null;
       try {
-        clickResult = await wc.executeJavaScript(
-          clickDownloadScript(verdict.candidate.index), true);
-      } catch (_) { clickResult = null; }
-      if (!clickResult || !clickResult.ok) {
-        downloadExpectation = null;
+        dl = await wc.executeJavaScript(downloadResultScript({
+          mode: account.mode, baseline, probeOnly: false
+        }), true);
+      } catch (_) { dl = null; }
+      if (!dl || !dl.ok) {
+        if (downloadExpectation === expectation) downloadExpectation = null;
         return waitManualDownload(control, account, scene, prefix,
-          'Tombol download hasil tidak bisa diklik otomatis.');
+          'Unduh otomatis berhenti di langkah ' + ((dl && dl.step) || 'unduh') +
+          ': ' + ((dl && dl.reason) || 'langkah tidak terbaca') + '.');
       }
+      setAutoMessage('Hasil scene-' + scene.number +
+        ' ditemukan, langkah unduh dijalankan sekali (' + dl.method +
+        '). Menunggu file tersimpan ke ' + outputDir + '…');
       const result = await Promise.race([
-        downloaded,
+        expectation.promise,
         sleepAuto(control, 5 * 60 * 1000).then(() => ({ ok: false, state: 'timeout' }))
       ]);
-      downloadExpectation = null;
-      if (!result.ok) {
-        return waitManualDownload(control, account, scene, prefix,
-          'Download otomatis ' + (result.state || 'gagal') + '.');
-      }
-      return { ...result, manual: false };
+      if (downloadExpectation === expectation) downloadExpectation = null;
+      if (verifySavedFile(result)) return { ...result, manual: false, method: dl.method };
+      return waitManualDownload(control, account, scene, prefix,
+        'Langkah unduh (' + dl.method + ') sudah dijalankan sekali tetapi file ' +
+        'tidak terverifikasi tersimpan (' + (result.state || 'gagal') + ').');
     }
-    const hasFresh = verdict.freshCount > 0 || verdict.freshMediaCount > 0;
-    if (hasFresh && !(info && info.generating)) {
-      if (!unclearSince) unclearSince = Date.now();
-      if (Date.now() - unclearSince >= autoLogic.DOWNLOAD_MANUAL_AFTER_MS) {
-        return waitManualDownload(control, account, scene, prefix,
-          'Tombol download hasil tidak jelas (video/tombol baru tidak tepat satu).');
-      }
-    } else {
-      unclearSince = null;
-    }
-    if (sawGenerating && info && !info.generating && !hasFresh &&
-        Date.now() > deadline - autoLogic.GENERATE_TIMEOUT_MS + 60000) {
-      throw new AutoFail('Hasil scene ' + scene.number + ' tidak tampil di tab ' +
-        account.name + '. Scene gagal, antrean berhenti aman.');
+    if (probe && probe.manual) {
+      return waitManualDownload(control, account, scene, prefix,
+        'Unduh otomatis berhenti di langkah ' + (probe.step || 'unduh') +
+        ': ' + (probe.reason || 'langkah tidak terbaca') + '.');
     }
     if (Date.now() > deadline) {
-      throw new AutoFail('Hasil scene ' + scene.number + ' tidak tampil dalam 10 menit di tab ' +
-        account.name + '. Scene gagal, antrean berhenti aman.');
+      throw new AutoFail('Hasil generate scene-' + scene.number + ' di tab ' +
+        account.name + ' belum tampil dalam 10 menit; scene tidak ditandai selesai.');
     }
-    await sleepAuto(control, autoLogic.POLL_MS);
   }
 }
 
+// Berhenti menunggu keputusan pengguna (kartu gagal / kapasitas kurang
+// / tab belum terbuka). Centang akun cadangan di tengah antrean tetap
+// bisa diubah; kapasitas dihitung ulang saat lanjut.
+async function waitAwaiting(control, awaiting, scene, detail) {
+  control.awaiting = awaiting;
+  control.paused = false;
+  auto.phase = 'awaiting';
+  auto.awaiting = {
+    kind: awaiting.kind,
+    accountId: awaiting.accountId || null,
+    accountName: awaiting.accountName || '',
+    refreshed: false
+  };
+  scene.detail = detail;
+  setAutoMessage(detail);
+  try {
+    while (control.awaiting && !control.stop) {
+      await new Promise(r => setTimeout(r, 400));
+    }
+  } finally {
+    auto.awaiting = null;
+    if (!control.stop) auto.phase = 'running';
+  }
+  checkStop(control);
+  return control.failAction || '';
+}
+
 async function runAuto(draft) {
-  const control = { stop: false, paused: false, lastAccountId: null };
+  const control = {
+    stop: false, paused: false, stickyId: null,
+    skippedIds: [], awaiting: null, failAction: ''
+  };
   autoControl = control;
   auto.phase = 'running';
   setAutoMessage('Antrean otomatis berjalan.');
   let failure = '';
-  let capacityHit = false;
+  let idx = auto.scenes.findIndex(s => s.status !== 'tersimpan');
+  if (idx < 0) idx = auto.scenes.length;
   try {
-    for (let i = 0; i < auto.scenes.length; i++) {
-      const scene = auto.scenes[i];
-      if (scene.status === 'selesai') continue;
+    while (idx < auto.scenes.length) {
+      const scene = auto.scenes[idx];
+      if (scene.status === 'tersimpan') { idx++; continue; }
       checkStop(control);
-      const account = readyAccounts(accounts, openTabIds)[0] || null;
-      if (!account) { capacityHit = true; break; }
-      auto.currentIndex = i;
-      const delay = autoLogic.delayBeforeScene(control.lastAccountId, account.id);
-      if (delay > 0) {
+      auto.currentIndex = idx;
+      // Akun dipilih dinamis tiap scene: jatah akun yang sedang jalan
+      // diselesaikan dulu, cadangan yang baru dicentang langsung ikut.
+      const account = autoLogic.chooseNextAccount(
+        accounts, openTabIds, control.stickyId, control.skippedIds);
+      if (!account) {
+        const done = auto.scenes.filter(s => s.status === 'tersimpan').length;
         scene.status = 'menunggu';
-        scene.detail = 'Jeda 10 detik (akun sama)…';
-        setAutoMessage('Jeda 10 detik sebelum scene ' + scene.number +
-          ' di akun yang sama (' + account.name + ')…');
-        await sleepAuto(control, delay);
+        await waitAwaiting(control,
+          { kind: 'capacity', accountId: null, accountName: '' }, scene,
+          'Slot akun kurang: sisa ' + (auto.scenes.length - idx) +
+          ' scene, kapasitas akun tercentang sehat ' + queueCapacity(accounts) +
+          ' scene. Centang akun cadangan (tabnya dibuka + New Project ' +
+          'disiapkan), lalu klik Lanjut — kapasitas dihitung ulang dan ' +
+          'antrean lanjut dari scene ini. Scene tersimpan ' + done +
+          ' tidak hilang.');
+        control.failAction = '';
+        continue;
       }
-      const result = await processScene(control, account, scene, draft.prefix);
-      control.lastAccountId = account.id;
-      scene.status = 'selesai';
-      scene.fileName = result.fileName || path.basename(result.path || '');
-      scene.detail = 'Tersimpan ' + scene.fileName + ' • ' + account.name +
-        (result.manual ? ' • manual' : ' • otomatis');
-      auto.savedCount = auto.scenes.filter(s => s.status === 'selesai').length;
+      control.stickyId = account.id;
+      auto.currentAccountId = account.id;
+      auto.currentAccountName = account.name;
+      if (control.paused) await sleepAuto(control, 500);
+      const tab = chooseTabForScene(openTabs, account.id, account.queueUsed || 0);
+      if (!tab || !viewForTab(tab.tabId)) {
+        scene.status = 'menunggu';
+        const action = await waitAwaiting(control,
+          { kind: 'tab', accountId: account.id, accountName: account.name,
+            tabId: tab ? tab.tabId : null }, scene,
+          'Tab ' + account.name + ' belum terbuka. Buka tab itu, klik New ' +
+          'Project sendiri menyiapkan area kerja, lalu klik Lanjut — atau ' +
+          'centang akun cadangan lain lalu Skip akun ini. Sisa ' +
+          (auto.scenes.length - idx) + ' scene, kapasitas tercentang sehat ' +
+          queueCapacity(accounts) + ' scene.');
+        control.failAction = '';
+        if (action === 'skip') control.stickyId = null;
+        continue;
+      }
+      scene.status = 'menunggu';
+      setAutoMessage('Pindah tab ke ' + account.name + ' untuk scene-' +
+        scene.number + ' (Scene ' + (idx + 1) + ' dari ' +
+        auto.scenes.length + ')…');
+      let result;
+      try {
+        result = await processScene(control, account, tab, scene, draft.prefix);
+      } catch (err) {
+        if (err instanceof AutoFail && err.failedCard) {
+          // Kartu aktivitas tidak biasa: BERHENTI TOTAL. Tidak retry,
+          // tidak lanjut akun berikutnya otomatis. Pengguna memutuskan:
+          // Refresh tab akun ini lalu Coba lagi scene ini / Skip akun
+          // ini / tambah akun cadangan / Stop / salin manual per prompt.
+          scene.status = 'gagal';
+          control.stickyId = null;
+          const action = await waitAwaiting(control,
+            { kind: 'failed-card', accountId: account.id,
+              accountName: account.name, tabId: tab.tabId, refreshed: false },
+            scene,
+            err.message + ' Scene ' + (idx + 1) + ' dari ' +
+            auto.scenes.length + ' di akun ' + account.name +
+            ' tidak ditandai selesai. Sisa ' + (auto.scenes.length - idx) +
+            ' scene, kapasitas akun tercentang sehat ' +
+            queueCapacity(accounts) + ' scene. Klik "Refresh tab akun ini" ' +
+            'untuk me-refresh tab ' + account.name + ' saja, siapkan area ' +
+            'kerjanya, lalu "Coba lagi scene ini"; bila masih gagal klik ' +
+            '"Skip akun ini, lanjut akun berikutnya" (boleh centang akun ' +
+            'cadangan dulu di tengah antrean), atau Stop lalu salin manual ' +
+            'per prompt.');
+          control.failAction = '';
+          if (action === 'retry') {
+            control.stickyId = account.id;
+            scene.status = 'menunggu';
+            scene.detail = 'Tab ' + account.name +
+              ' sudah di-refresh; scene ini dicoba lagi di akun yang sama.';
+            setAutoMessage(scene.detail);
+          } else {
+            scene.status = 'menunggu';
+            scene.detail = 'Akun ' + account.name +
+              ' di-skip; scene ini dilanjut akun berikutnya/cadangan.';
+            setAutoMessage(scene.detail);
+          }
+          continue;
+        }
+        throw err;
+      }
       recordQueueSuccess(account);
       saveAccounts();
-      setAutoMessage('Scene ' + scene.number + ' tersimpan: ' + scene.fileName +
-        ' • ' + account.name + (result.manual ? ' • manual' : ''));
+      scene.status = 'tersimpan';
+      scene.fileName = result.fileName || path.basename(result.path || '');
+      scene.detail = 'Tersimpan (' + scene.fileName + ') dari ' + account.name +
+        (result.manual ? ' lewat unduh manual.' : '.') +
+        (account.queueExhausted
+          ? ' Akun ' + account.name + ' sudah ' + queueLimitOf(account) +
+            ' kali, sekarang disable abu-abu dan centangnya hilang.' : '');
+      auto.savedCount = auto.scenes.filter(s => s.status === 'tersimpan').length;
+      idx++;
+      if (account.queueExhausted) control.stickyId = null;
+      setAutoMessage('Antrean: scene-' + scene.number +
+        ' selesai tersimpan dari ' + account.name + ' (' + auto.savedCount +
+        '/' + auto.scenes.length + ').' +
+        (account.queueExhausted
+          ? ' Akun ' + account.name + ' sudah ' + queueLimitOf(account) +
+            ' kali, sekarang disable abu-abu dan centangnya hilang.' : ''));
+      // Jeda antar-generate 3 detik selama masih ada scene + akun siap.
+      const more = idx < auto.scenes.length &&
+        eligibleAccounts(accounts).some(a => !control.skippedIds.includes(a.id));
+      if (more && !control.stop) {
+        const next = auto.scenes[idx];
+        for (let sec = autoLogic.DELAY_SECONDS; sec > 0; sec--) {
+          next.status = 'menunggu';
+          next.detail = 'Jeda ' + sec + ' detik sebelum generate scene-' +
+            next.number + '…';
+          setAutoMessage(next.detail);
+          await sleepAuto(control, 1000);
+        }
+      }
     }
   } catch (err) {
     if (err instanceof AutoStop) {
       auto.phase = 'stopped';
       const current = auto.scenes[auto.currentIndex];
-      if (current && current.status !== 'selesai') {
+      if (current && current.status !== 'tersimpan') {
         current.status = 'dihentikan';
-        current.detail = 'Dihentikan pengguna.';
-      }
-    } else if (err instanceof AutoFail) {
-      failure = err.message;
-      auto.phase = 'error';
-      const current = auto.scenes[auto.currentIndex];
-      if (current && current.status !== 'selesai') {
-        current.status = 'gagal';
-        current.detail = failure;
+        current.detail = 'Dihentikan pengguna; scene ini tidak ditandai selesai.';
       }
     } else {
       failure = err.message;
       auto.phase = 'error';
+      const current = auto.scenes[auto.currentIndex];
+      if (current && current.status !== 'tersimpan') {
+        current.status = 'gagal';
+        current.detail = failure;
+      }
     }
   } finally {
     if (downloadExpectation && downloadExpectation.item) {
       try { downloadExpectation.item.cancel(); } catch (_) { /* abaikan */ }
     }
     downloadExpectation = null;
-    autoControl = null;
-    const done = auto.scenes.filter(s => s.status === 'selesai').length;
+    const wasControl = autoControl === control;
+    if (wasControl) autoControl = null;
+    const done = auto.scenes.filter(s => s.status === 'tersimpan').length;
     const remaining = auto.scenes.length - done;
     auto.savedCount = done;
-    if (auto.phase === 'running' || auto.phase === 'paused') {
-      auto.phase = remaining === 0 ? 'done' : 'stopped';
-    }
-    if (failure) {
-      setAutoMessage('Berhenti: ' + failure + ' Selesai ' + done +
-        ', sisa ' + remaining + ' scene terlihat di daftar.');
-    } else if (auto.phase === 'stopped' && remaining > 0 && !capacityHit) {
-      setAutoMessage('Dihentikan. Selesai ' + done + ', sisa ' + remaining + ' scene.');
-    } else if (capacityHit) {
-      auto.phase = 'stopped';
-      setAutoMessage('Kapasitas akun habis. Selesai ' + done +
-        ', sisa ' + remaining + ' scene tersisa.');
-    } else {
-      auto.phase = 'done';
-      setAutoMessage('Selesai semua scene. ' + done + ' file tersimpan di ' + outputDir + '.');
-    }
-    auto.currentAccountId = null;
+    auto.awaiting = null;
     if (control.resetAfter) {
       resetAllAccounts(accounts);
       saveAccounts();
       auto = autoLogic.createAutoState();
-      setAutoMessage('Reset / Aktifkan Semua selesai. Semua akun aktif, centang kredit habis bersih, jatah antrean dari nol.');
+      setAutoMessage('Reset / Aktifkan Semua selesai: semua akun kembali ' +
+        'normal dan bisa dicentang, centang pilihan antrean dibersihkan, ' +
+        'hitungan terpakai kembali 0. Akun, sesi, folder, dan batas ' +
+        'existing tidak berubah.');
+    } else if (failure) {
+      setAutoMessage('Antrean berhenti aman: ' + failure +
+        ' Selesai ' + done + ', sisa ' + remaining +
+        ' scene tetap terlihat di daftar.');
+    } else if (auto.phase === 'stopped' && remaining > 0) {
+      setAutoMessage('Antrean dihentikan. Selesai tersimpan ' + done +
+        ' dari ' + auto.scenes.length + ', sisa ' + remaining +
+        ' belum dijalankan dan tetap terlihat di panel Antrean Otomatis.');
+    } else if (remaining > 0) {
+      auto.phase = 'stopped';
+      setAutoMessage('Kapasitas akun terpilih habis. Selesai tersimpan ' +
+        done + ', sisa ' + remaining + ' prompt belum dijalankan. Centang ' +
+        'akun lain atau klik Reset / Aktifkan Semua, lalu mulai lagi untuk sisanya.');
+    } else {
+      auto.phase = 'done';
+      setAutoMessage('Antrean selesai: ' + done + ' dari ' +
+        auto.scenes.length + ' scene tersimpan di ' + outputDir + '.');
     }
+    auto.currentAccountId = null;
+    auto.currentTabId = null;
     pushState();
   }
 }
 
-function startAuto(draft) {
-  if (autoControl) {
-    setStatus('Antrean otomatis sudah berjalan.');
+async function startAuto(draft) {
+  if (autoControl || autoStarting) {
+    setStatus('Antrean sudah berjalan. Pakai Pause/Lanjut atau Stop di panel/bar status.');
     return publicState();
   }
+  autoStarting = true;
+  try {
+    return await startAutoChecked(draft);
+  } finally {
+    autoStarting = false;
+  }
+}
+async function startAutoChecked(draft) {
   applyCreditResets(accounts);
   const cleanDraft = {
     text: String((draft && draft.text) || ''),
-    prefix: String((draft && draft.prefix) || 'scene-'),
+    prefix: String((draft && draft.prefix) || 'scene-').trim() || 'scene-',
     startNumber: Math.max(1, Math.floor(Number(draft && draft.startNumber)) || 1)
   };
   const check = validateStart(cleanDraft.text, accounts, openTabIds, cleanDraft.startNumber);
@@ -1074,6 +1347,57 @@ function startAuto(draft) {
     auto.message = check.reason;
     setStatus(check.reason, autoLogic.autoProgressText(auto));
     return publicState();
+  }
+  // Pracek tab akun yang dibutuhkan rencana (maks 3 detik/akun):
+  // login/captcha/kredit/kotak prompt tidak terbaca menolak mulai
+  // dengan alasan persis, sebelum scene mana pun jalan.
+  const neededIds = new Set((check.plan ? check.plan.plan : []).map(p => p.accountId));
+  for (const account of check.preview.ready.filter(a => neededIds.has(a.id))) {
+    const tab = chooseTabForScene(openTabs, account.id, account.queueUsed || 0);
+    const view = tab && viewForTab(tab.tabId);
+    if (!view) {
+      const reason = 'Antrean belum dimulai: tab ' + account.name +
+        ' belum terbuka. Buka tab itu dan klik New Project sendiri ' +
+        'menyiapkan area kerja, lalu Mulai lagi.';
+      auto.message = reason;
+      setStatus(reason, autoLogic.autoProgressText(auto));
+      return publicState();
+    }
+    const deadline = Date.now() + autoLogic.PRECHECK_MS;
+    let info = null;
+    let pageState = 'ready';
+    for (;;) {
+      info = await inspectView(view);
+      pageState = info ? autoLogic.detectPageState(info) : 'ready';
+      if (pageState !== 'ready' || (info && info.hasPrompt)) break;
+      if (Date.now() > deadline) break;
+      await new Promise(r => setTimeout(r, 500));
+    }
+    if (pageState === 'failed-card') {
+      const reason = 'Antrean belum dimulai: kartu aktivitas tidak biasa ' +
+        'tampil di tab ' + account.name + '. Refresh tab itu manual, ' +
+        'siapkan area kerjanya, lalu Mulai lagi.';
+      auto.message = reason;
+      setStatus(reason, autoLogic.autoProgressText(auto));
+      return publicState();
+    }
+    if (pageState !== 'ready') {
+      if (pageState === 'credit') disableForCredit(account);
+      const reason = 'Antrean belum dimulai: ' + pageBlockReason(pageState, account);
+      auto.message = reason;
+      setStatus(reason, autoLogic.autoProgressText(auto));
+      return publicState();
+    }
+    if (!info || !info.hasPrompt) {
+      const reason = 'Antrean belum dimulai: Tab ' + account.name +
+        ' belum disiapkan area kerjanya (kotak prompt tidak terbaca). ' +
+        'Klik tab ' + account.name + ', klik New Project sendiri sampai ' +
+        'kotak prompt siap, lalu mulai lagi. Aplikasi tidak ' +
+        'membuka/navigasi halaman sendiri.';
+      auto.message = reason;
+      setStatus(reason, autoLogic.autoProgressText(auto));
+      return publicState();
+    }
   }
   const prompts = check.preview.prompts;
   const previous = auto.scenes || [];
@@ -1084,14 +1408,14 @@ function startAuto(draft) {
     const old = sameRun ? previous[i] : null;
     return {
       number: p.number, prompt: p.prompt,
-      status: old && old.status === 'selesai' ? 'selesai' : 'menunggu',
-      accountId: old && old.status === 'selesai' ? old.accountId : null,
-      accountName: old && old.status === 'selesai' ? old.accountName : '',
-      detail: old && old.status === 'selesai' ? old.detail : '',
-      fileName: old && old.status === 'selesai' ? old.fileName : ''
+      status: old && old.status === 'tersimpan' ? 'tersimpan' : 'menunggu',
+      accountId: old && old.status === 'tersimpan' ? old.accountId : null,
+      accountName: old && old.status === 'tersimpan' ? old.accountName : '',
+      detail: old && old.status === 'tersimpan' ? old.detail : '',
+      fileName: old && old.status === 'tersimpan' ? old.fileName : ''
     };
   });
-  auto.savedCount = auto.scenes.filter(s => s.status === 'selesai').length;
+  auto.savedCount = auto.scenes.filter(s => s.status === 'tersimpan').length;
   if (auto.savedCount === auto.scenes.length) {
     auto.phase = 'done';
     setAutoMessage('Semua scene sudah selesai dan tersimpan. Ubah prompt atau Reset untuk jalan baru.');
@@ -1102,20 +1426,121 @@ function startAuto(draft) {
   return publicState();
 }
 
+// Pilihan saat antrean berhenti total/menunggu (desktop): Refresh tab
+// akun gagal sekali, Coba lagi scene ini sesudah refresh, Skip akun
+// ini / Lanjut sesudah centang akun cadangan (kapasitas dihitung ulang).
+function queueRefreshFailed() {
+  const control = autoControl;
+  if (!control || !control.awaiting || control.awaiting.kind !== 'failed-card') {
+    setStatus('Tidak ada tab akun gagal yang menunggu di-refresh.');
+    return publicState();
+  }
+  if (control.awaiting.refreshed) {
+    setStatus('Tab akun ini sudah di-refresh sekali untuk kegagalan ini. ' +
+      'Siapkan area kerjanya, lalu klik Coba lagi scene ini — atau Skip ' +
+      'akun ini bila masih macet.');
+    return publicState();
+  }
+  const account = accounts.find(a => a.id === control.awaiting.accountId);
+  const view = viewForTab(control.awaiting.tabId);
+  if (!view) {
+    setStatus('Tab ' + (account ? account.name : 'akun gagal') +
+      ' tidak ditemukan. Buka tab akun itu manual, lalu Skip akun ini atau Stop.');
+    return publicState();
+  }
+  control.awaiting.refreshed = true;
+  if (auto.awaiting) auto.awaiting.refreshed = true;
+  activateTab(control.awaiting.tabId);
+  setAutoMessage('Me-refresh tab ' + (account ? account.name : 'akun gagal') +
+    ' saja… Antrean tetap berhenti, scene belum ditandai selesai.');
+  try { view.webContents.reload(); } catch (err) {
+    setStatus('Refresh tab gagal: ' + err.message +
+      '. Refresh manual di tab itu, lalu klik Coba lagi scene ini atau Skip akun ini.');
+    return publicState();
+  }
+  setTimeout(() => {
+    if (autoControl === control && control.awaiting) {
+      setAutoMessage('Tab ' + (account ? account.name : 'akun gagal') +
+        ' sudah di-refresh. Siapkan lagi area kerjanya bila perlu (klik ' +
+        'New Project / chat baru sampai kotak prompt siap), lalu klik ' +
+        '"Coba lagi scene ini" untuk mencoba scene yang sama di akun ini. ' +
+        'Bila masih macet, klik "Skip akun ini, lanjut akun berikutnya".');
+    }
+  }, 2500);
+  pushState();
+  return publicState();
+}
+function queueRetryFailed() {
+  const control = autoControl;
+  if (!control || !control.awaiting || control.awaiting.kind !== 'failed-card') {
+    setStatus('Tidak ada scene gagal yang menunggu dicoba lagi.');
+    return publicState();
+  }
+  if (!control.awaiting.refreshed) {
+    setStatus('Klik "Refresh tab akun ini" dulu, siapkan area kerjanya, baru Coba lagi scene ini.');
+    return publicState();
+  }
+  const account = accounts.find(a => a.id === control.awaiting.accountId);
+  control.failAction = 'retry';
+  control.awaiting = null;
+  setStatus('Mencoba lagi scene yang sama di akun ' +
+    (account ? account.name : 'yang sama') +
+    ' setelah refresh. Scene tersimpan tidak hilang.');
+  pushState();
+  return publicState();
+}
+function queueSkipFailed() {
+  const control = autoControl;
+  if (!control || !control.awaiting) {
+    setStatus('Tidak ada antrean yang menunggu Skip/Lanjut.');
+    return publicState();
+  }
+  const awaiting = control.awaiting;
+  if (awaiting.kind === 'capacity') {
+    control.failAction = 'lanjut';
+    control.awaiting = null;
+    setStatus('Kapasitas akun tercentang sehat sekarang ' +
+      queueCapacity(accounts) + ' scene. Antrean lanjut dari scene ini, ' +
+      'scene tersimpan tidak hilang.');
+    pushState();
+    return publicState();
+  }
+  const account = accounts.find(a => a.id === awaiting.accountId);
+  if (account) {
+    account.queueSelected = false;
+    account.queueUsed = queueLimitOf(account);
+    account.queueExhausted = true;
+    saveAccounts();
+  }
+  if (awaiting.accountId && !control.skippedIds.includes(awaiting.accountId)) {
+    control.skippedIds.push(awaiting.accountId);
+  }
+  control.failAction = 'skip';
+  control.awaiting = null;
+  setStatus('Akun ' + (account ? account.name : 'gagal') +
+    ' di-skip dan di-disable. Kapasitas akun tercentang sehat sekarang ' +
+    queueCapacity(accounts) + ' scene. Antrean lanjut dari scene yang ' +
+    'gagal, scene tersimpan tidak hilang.');
+  pushState();
+  return publicState();
+}
+
 // ---------- IPC ----------
 ipcMain.handle('get-state', () => publicState());
 ipcMain.handle('toggle-sidebar', () => toggleSidebar());
 ipcMain.handle('activate', (_e, id) => activate(id));
+ipcMain.handle('activate-tab', (_e, tabId) => activateTab(tabId));
+ipcMain.handle('add-tab', (_e, id) => addTab(id));
 ipcMain.handle('next-account', () => {
   const next = nextAccount(accounts, activeId);
   if (!next) {
-    setStatus('Tidak ada akun aktif berikutnya. Semua akun nonaktif, aktifkan lagi dulu.');
+    setStatus('Tidak ada akun aktif di bawah batas. Uncentang Kredit habis, reset hitungan, atau naikkan batas lewat Edit.');
     return publicState();
   }
   return activate(next.id);
 });
-ipcMain.handle('open-mode', () => activate(activeId, true));
-ipcMain.handle('close-tab', (_e, id) => closeAccountTab(id));
+ipcMain.handle('open-mode', () => activateTab(activeTabId, true));
+ipcMain.handle('close-tab', (_e, tabId) => closeAccountTab(tabId));
 ipcMain.handle('set-overlay', (_e, open) => {
   overlayOpen = open === true;
   layout();
@@ -1145,12 +1570,31 @@ ipcMain.handle('edit-account', (_e, id, input) => {
   if (!account) return publicState();
   const fields = normalizeAccountInput(input);
   const modeChanged = fields.mode !== account.mode;
+  const wasDisabled = account.disabled;
   Object.assign(account, fields);
-  account.used = 0; // edit selalu reset hitungan terpakai
+  // Desktop: hitungan terpakai hanya direset bila centang "Reset
+  // hitungan terpakai ke 0" dipilih; akun nonaktif hanya aktif lagi
+  // bila centang "Aktifkan lagi" dipilih (atau reset kredit lewat).
+  if (input && input.resetUsed === true) account.used = 0;
+  if (wasDisabled && !(input && input.enableAgain === true) &&
+      !fields.creditResetAt) {
+    account.disabled = true;
+  }
+  if (input && input.enableAgain === true) {
+    account.disabled = false;
+    account.creditResetAt = '';
+  }
+  // Batas scene dinaikkan: jatah yang tadinya habis terbuka lagi.
+  if ((account.queueUsed || 0) < queueLimitOf(account)) {
+    account.queueExhausted = false;
+  }
   syncQuota(account);
   saveAccounts();
-  if (modeChanged && views.has(id)) {
-    views.get(id).webContents.loadURL(accountUrl(account));
+  if (modeChanged) {
+    for (const tab of tabsForAccount(openTabs, id)) {
+      const view = viewForTab(tab.tabId);
+      if (view) view.webContents.loadURL(accountUrl(account));
+    }
   }
   scheduleEmailDetect(id, 1000, true);
   setStatus('Akun diperbarui: ' + account.name + ' • ' + modeLabel(account.mode) +
@@ -1169,12 +1613,13 @@ ipcMain.handle('remove-account', (_e, id) => {
   const idx = accounts.findIndex(a => a.id === id);
   if (idx < 0) return publicState();
   const [removed] = accounts.splice(idx, 1);
-  closeView(id); // hanya kartunya; partition sesi tidak dihapus
-  openTabIds = openTabIds.filter(t => t !== id);
+  closeAccountViews(id); // hanya kartunya/tabnya; partition sesi tidak dihapus
+  openTabs = openTabs.filter(t => t.accountId !== id);
+  syncOpenTabIds();
   saveAccounts();
   if (activeId === id) {
-    const neighbor = openTabIds[0] || sortAccounts(accounts)[0].id;
-    activate(neighbor);
+    if (openTabs.length) activateTab(openTabs[0].tabId);
+    else activate(sortAccounts(accounts)[0].id);
   } else {
     saveSettings();
     layout();
@@ -1197,8 +1642,16 @@ ipcMain.handle('set-credit', (_e, id, checked) => {
 ipcMain.handle('set-queue-selected', (_e, id, selected) => {
   const account = accounts.find(a => a.id === id);
   const result = setQueueSelected(account, selected === true);
-  if (result.ok) saveAccounts();
-  else setStatus(result.reason);
+  if (result.ok) {
+    saveAccounts();
+    if (account) {
+      setStatus(account.name + (selected
+        ? ' dipilih untuk antrean. Kapasitas tercentang sehat sekarang ' +
+          queueCapacity(accounts) + ' scene.'
+        : ' tidak dipilih untuk antrean. Kapasitas tercentang sehat sekarang ' +
+          queueCapacity(accounts) + ' scene.'));
+    }
+  } else setStatus(result.reason);
   pushState();
   return publicState();
 });
@@ -1214,7 +1667,7 @@ ipcMain.handle('reset-all', () => {
   resetAllAccounts(accounts);
   saveAccounts();
   auto = autoLogic.createAutoState();
-  setAutoMessage('Reset / Aktifkan Semua selesai. Semua akun aktif, centang kredit habis bersih, jatah antrean dari nol.');
+  setAutoMessage('Reset / Aktifkan Semua selesai: semua akun kembali normal dan bisa dicentang, centang pilihan antrean dibersihkan, hitungan terpakai kembali 0. Akun, sesi, folder, dan batas existing tidak berubah.');
   return publicState();
 });
 ipcMain.handle('pick-folder', () => pickFolder());
@@ -1235,6 +1688,10 @@ ipcMain.handle('queue-pause', () => {
     setStatus('Antrean otomatis tidak sedang berjalan.');
     return publicState();
   }
+  if (autoControl.awaiting) {
+    setStatus('Antrean sedang berhenti menunggu keputusan (Refresh/Coba lagi/Skip/Lanjut atau Stop).');
+    return publicState();
+  }
   autoControl.paused = !autoControl.paused;
   auto.phase = autoControl.paused ? 'paused' : 'running';
   setAutoMessage(autoControl.paused
@@ -1242,6 +1699,9 @@ ipcMain.handle('queue-pause', () => {
     : 'Antrean dilanjutkan.');
   return publicState();
 });
+ipcMain.handle('queue-refresh', () => queueRefreshFailed());
+ipcMain.handle('queue-retry', () => queueRetryFailed());
+ipcMain.handle('queue-skip', () => queueSkipFailed());
 ipcMain.handle('queue-stop', () => {
   if (!autoControl) {
     setStatus('Antrean otomatis tidak sedang berjalan.');

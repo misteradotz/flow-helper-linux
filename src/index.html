@@ -103,8 +103,6 @@
   .row button.primary { background:var(--blue); color:#fff; border-color:var(--blue); }
   .row button.danger { background:#c82333; color:#fff; border-color:#c82333; }
   .row button:disabled { opacity:.55; cursor:default; }
-  #account-activate { display:none; width:100%; min-height:44px; margin-top:13px; background:#1e7e34; color:#fff; border:0; border-radius:9px; padding:10px; font-size:13.5px; font-weight:700; }
-  #account-activate.show { display:block; }
   #pwd-status { display:none; font-size:12.5px; line-height:1.5; margin-top:10px; padding:10px; border-radius:8px; background:var(--soft); color:var(--blue); }
   #pwd-status.show { display:block; }
   #pwd-status.success { background:#e7f6ec; color:#1e7e34; }
@@ -121,6 +119,16 @@
   #queue-footer { flex:none; display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); background:var(--panel); }
   #queue-footer button { flex:1; min-height:44px; border-radius:9px; padding:10px 4px; font-size:13px; border:1px solid var(--line); background:#fff; color:var(--blue-dark); font-weight:700; }
   #queue-footer button:disabled { opacity:.5; cursor:default; }
+  #queue-footer { flex-wrap:wrap; }
+  #queue-footer button { flex:1 1 30%; }
+  #queue-refresh { background:#2471a3 !important; color:#fff !important; border-color:#2471a3 !important; display:none; }
+  #queue-retry { background:#1e8449 !important; color:#fff !important; border-color:#1e8449 !important; display:none; }
+  #queue-skip { background:#c0392b !important; color:#fff !important; border-color:#c0392b !important; display:none; }
+  #queue-refresh.show, #queue-retry.show, #queue-skip.show { display:block; }
+  .scene-row .copy-prompt { float:right; background:#fff; border:1px solid var(--line); border-radius:7px; padding:4px 9px; font-size:11.5px; font-weight:700; color:var(--blue-dark); }
+  .scene-row .copy-prompt:hover { background:#dcebf9; }
+  .account .card-actions button.add-tab { flex:0 0 auto; background:var(--soft); }
+  .queue-account button.add-tab { margin-left:auto; background:#fff; border:1px solid var(--line); border-radius:7px; padding:4px 9px; font-size:11.5px; font-weight:700; color:var(--blue-dark); flex:none; }
   #queue-start { background:var(--blue) !important; color:#fff !important; border-color:var(--blue) !important; }
   #queue-body label.field { display:block; font-size:12.5px; color:#41618f; margin:12px 0 5px; }
   #queue-body label.field:first-child { margin-top:0; }
@@ -175,7 +183,7 @@
     <button type="button" class="rbtn" id="next-account" title="Akun berikutnya" aria-label="Akun berikutnya"><span class="ico">⇥</span><span class="lbl">Berikutnya</span></button>
     <button type="button" class="rbtn" id="open-mode" title="Buka Flow/Gemini akun aktif" aria-label="Buka Flow/Gemini akun aktif"><span class="ico">↗</span><span class="lbl" id="open-mode-label">Flow</span></button>
     <button type="button" class="rbtn" id="generate-auto" title="Generate otomatis" aria-label="Generate otomatis"><span class="ico">▶</span><span class="lbl">Otomatis</span></button>
-    <button type="button" class="rbtn" id="reset-all" title="Reset / Aktifkan Semua: aktifkan semua akun, bersihkan centang kredit habis, jatah antrean mulai dari nol" aria-label="Reset / Aktifkan Semua"><span class="ico">↺</span><span class="lbl">Reset</span></button>
+    <button type="button" class="rbtn" id="reset-all" title="Reset / Aktifkan Semua: aktifkan semua akun, bersihkan centang pilihan antrean, hitungan terpakai kembali 0" aria-label="Reset / Aktifkan Semua"><span class="ico">↺</span><span class="lbl">Reset</span></button>
     <button type="button" class="rbtn" id="pick-folder" title="Folder hasil unduhan" aria-label="Folder hasil unduhan"><span class="ico">▤</span><span class="lbl">Folder</span></button>
   </div>
   <div class="tool-separator"></div>
@@ -239,9 +247,10 @@
       <code id="queue-folder"></code>
       <button type="button" id="queue-pick-folder">📁 Pilih folder</button>
     </div>
-    <p id="queue-note">Buat New Project manual dulu di tab tiap akun, atur mode/model/aspect/duration, baru klik Mulai.
-      Maks 2 sukses per akun, jeda 10 detik bila scene berikutnya memakai akun yang sama.
-      Scene berikutnya lanjut setelah hasil scene sebelumnya tersimpan.</p>
+    <p id="queue-note">Siapkan dulu: buka tab akun, klik New Project sendiri sampai kotak prompt siap.
+      Antrean pindah tab sendiri, batas scene/akun bisa diatur di Edit akun (default Gemini 5, Flow 2)
+      berjeda 3 detik, lanjut setelah file tersimpan. Tab manual tetap bebas.
+      Gemini: tiap scene chat baru terpisah, akun sama bisa lebih dari 1 tab lewat tombol + Tab.</p>
     <div id="queue-preview"></div>
     <div id="queue-progress-box">
       <div id="queue-progress-title">Belum ada prompt terdeteksi.</div>
@@ -253,6 +262,9 @@
   </div>
   <div id="queue-footer">
     <button type="button" id="queue-start">▶ Mulai</button>
+    <button type="button" id="queue-refresh">↻ Refresh tab akun ini</button>
+    <button type="button" id="queue-retry">▶ Coba lagi scene ini</button>
+    <button type="button" id="queue-skip">⏭ Skip akun ini, lanjut akun berikutnya</button>
     <button type="button" id="queue-pause">⏸ Pause</button>
     <button type="button" id="queue-stop">■ Stop</button>
     <button type="button" id="queue-reset">↺ Reset / Aktifkan Semua</button>
@@ -275,11 +287,13 @@
   <input id="account-email" type="text" placeholder="nama@email.com">
   <label class="field" for="account-limit">Batas generate per akun (0 = tanpa batas)</label>
   <input id="account-limit" type="number" min="0" value="0">
+  <label class="field" for="account-queue-limit">Batas scene antrean per akun (maksimal scene sekali jalan; default Gemini 5, Flow 2)</label>
+  <input id="account-queue-limit" type="number" min="1" max="99" value="2">
   <label class="check-row"><input id="account-pro" type="checkbox"> Akun Pro</label>
   <label class="field" for="account-reset">Tanggal &amp; jam reset kredit</label>
   <input id="account-reset" type="datetime-local">
-  <button type="button" id="account-activate">Aktifkan lagi</button>
-  <p class="note" id="account-edit-note" style="display:none">Menyimpan edit selalu mereset hitungan terpakai ke 0.</p>
+  <label class="check-row" id="account-enable-wrap" style="display:none"><input id="account-enable" type="checkbox"> Aktifkan lagi (kredit sudah kembali)</label>
+  <label class="check-row" id="account-reset-wrap" style="display:none"><input id="account-reset-used" type="checkbox"> Reset hitungan terpakai ke 0</label>
   <div class="row">
     <button type="button" id="account-cancel">Batal</button>
     <button type="button" id="account-save" class="primary">Simpan</button>
@@ -317,16 +331,16 @@
   <button type="button" class="dialog-close" data-close-dialog="help-dlg" aria-label="Tutup">×</button>
   <h2>Cara pakai</h2>
   <ol>
-    <li>Tambah akun lewat tombol ＋ Akun di toolbar, isi nama, mode Flow/Gemini, batas, dan status Pro. Email boleh kosong, terbaca otomatis setelah login.</li>
-    <li>Klik kartu akun untuk membuka tabnya, lalu login Google seperti biasa. Tiap akun sesinya terpisah.</li>
-    <li>Buat New Project manual di tab akun dan atur mode, model, aspect, dan duration.</li>
-    <li>Centang Pilih antrean pada akun yang akan dipakai; akun kredit habis otomatis dilewati.</li>
-    <li>Buka ▶ Otomatis (Generate otomatis), tulis semua prompt dipisah baris --- atau heading Scene 1, Scene 2, dan seterusnya.</li>
-    <li>Atur awalan nama file dan nomor scene awal, lalu pilih folder hasil unduhan.</li>
-    <li>Klik ▶ Mulai. Aplikasi menempel prompt, mengklik Generate sekali, menunggu hasil, lalu mengunduhnya ke folder hasil.</li>
-    <li>Maks 2 sukses per akun per jalan. Bila unduhan tidak jelas, aplikasi menunggu unduh manual dan tidak asal klik.</li>
-    <li>Gunakan Pause untuk menjeda, Stop untuk berhenti aman, dan Reset / Aktifkan Semua untuk mengaktifkan semua akun lagi.</li>
-    <li>Backup sesi berkala lewat tombol ⤓ Backup di toolbar. File .mmabak itu seperti kunci akun, simpan baik-baik bersama passwordnya.</li>
+    <li>Pilih akun Flow/Gemini di panel kiri (login sekali per akun, sesi tersimpan). Tambah akun lewat tombol ＋ Akun, pilih mode Flow atau Gemini; email terbaca otomatis setelah login.</li>
+    <li>Klik kartu akun untuk membukanya sebagai tab. Beberapa akun bisa terbuka bersamaan; tab lain tetap hidup tersembunyi. Tombol × hanya menutup tab, profil dan sesinya tetap tersimpan. Panel akun bisa di-minimize ◀/▶ atau Ctrl+B.</li>
+    <li>Buat hasil manual di halaman Flow/Gemini, lalu unduh dari halaman itu. Isi Nama file berikutnya bila ingin nama sendiri; hasil tersimpan ke folder hasil, file lama tidak ditimpa.</li>
+    <li>Generate otomatis membuka panel Antrean Otomatis. Siapkan dulu area kerja tiap akun: buka tab akun yang dipakai dan klik New Project sendiri sampai kotak prompt siap, paste semua prompt dipisah baris ---, centang akun, pilih folder hasil, klik Mulai.</li>
+    <li>Antrean hanya pindah tab, paste prompt, klik Generate; batas scene per akun diatur lewat Edit akun (default Gemini 5, Flow 2) berjeda 3 detik, lanjut hanya setelah file benar-benar tersimpan. Akun menyelesaikan jatahnya dulu baru pindah akun berikutnya.</li>
+    <li>Mode Gemini: akun sama bisa lebih dari 1 tab lewat tombol + Tab (sesi sama), tiap scene dibuka chat baru terpisah otomatis. Mode Flow tetap satu tab per akun.</li>
+    <li>Unduh otomatis beda per mode. Flow: titik tiga kartu hasil → Download → 720p → Ukuran asli. Gemini: tombol Download video. Langkah tidak terbaca berhenti aman menyebut langkahnya dan menunggu unduh manual, tidak memaksa berulang.</li>
+    <li>Bila generate gagal kartu aktivitas tidak biasa, antrean berhenti total tidak retry: klik Refresh tab akun ini, siapkan area kerjanya, lalu Coba lagi scene ini; atau Skip akun ini (boleh centang akun cadangan di tengah antrean, kapasitas dihitung ulang, lanjut dari scene gagal). Salin manual per prompt tetap tersedia di daftar scene.</li>
+    <li>Akun mencapai batas scene menjadi abu-abu dan centangnya hilang. Reset / Aktifkan Semua mengaktifkan semua akun, membersihkan centang pilihan, hitungan terpakai kembali 0; bila antrean jalan, Reset menghentikannya dulu dengan aman. Progres, Pause/Lanjut, dan Stop tampil di panel dan bar status.</li>
+    <li>Kredit habis: centang Kredit habis di kartu (abu-abu, dilewati Akun berikutnya) atau terdeteksi otomatis dari halaman; atur tanggal reset kredit lewat Edit. Backup/restore sesi lewat tombol Backup/Restore, file .mmabak terenkripsi password seperti kunci akun.</li>
   </ol>
   <div class="row"><button type="button" id="help-close" class="primary">Tutup</button></div>
 </dialog>

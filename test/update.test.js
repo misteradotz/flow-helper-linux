@@ -182,7 +182,8 @@ test('applySourceUpdate menimpa folder aplikasi tanpa menyentuh node_modules/fil
       'jangan disentuh');
     assert.equal(fs.readFileSync(path.join(appDir, 'catatan-pengguna.txt'), 'utf8'),
       'milik pengguna');
-    assert.equal(fs.existsSync(path.join(appDir, 'file-lama.js')), false);
+    // Whitelist patch: file lama di luar whitelist tidak disentuh/dihapus.
+    assert.equal(fs.existsSync(path.join(appDir, 'file-lama.js')), true);
     assert.equal(readInstalledCommit(appDir), 'abc123456');
     assert.equal(percents[percents.length - 1], 100);
     assert.equal(fs.readdirSync(appDir).some(n => n.startsWith('.update-staging-')), false);

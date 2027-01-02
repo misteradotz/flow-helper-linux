@@ -6,7 +6,7 @@
 // disimpan; dekripsi/ekripsi hanya lokal di perangkat ini.
 // Modul murni tanpa Electron supaya bisa diuji dengan node --test.
 const crypto = require('crypto');
-const { COLORS, cleanName, cleanMode, cleanEmail, cleanLimit, cleanCount, cleanReset, syncQuota } = require('./accounts');
+const { COLORS, cleanName, cleanMode, cleanEmail, cleanLimit, cleanCount, cleanReset, syncQuota, cleanQueueLimit, queueLimitOf } = require('./accounts');
 
 const MAGIC = 'MUSE-MULTI-AKUN-SESSION-BACKUP';
 const FORMAT_VERSION = 1;
@@ -224,6 +224,7 @@ function sanitizePayload(raw) {
       mode: cleanMode(item.mode),
       email: cleanEmail(item.email),
       limit: cleanLimit(item.limit),
+      queueLimit: cleanQueueLimit(item.queueLimit, item.mode),
       used: cleanCount(item.used !== undefined ? item.used : item.quota),
       disabled: item.disabled === true,
       queueSelected: item.queueSelected !== false,
@@ -262,8 +263,8 @@ function sanitizePayload(raw) {
       profiles.push({
         id: profileId,
         name: 'Akun ' + (profiles.length + 1),
-        avatar: null, mode: 'flow', email: '', limit: 0, used: 0,
-        disabled: false, queueSelected: true, queueUsed: 0,
+        avatar: null, mode: 'flow', email: '', limit: 0, queueLimit: 2, used: 0,
+        disabled: false, queueSelected: false, queueUsed: 0,
         queueExhausted: false, pro: false, creditResetAt: '',
         quota: 0, quotaReset: null
       });
@@ -299,6 +300,7 @@ function buildPayload(accountsWithCookies, appVersion) {
       // versi desktop mengabaikan/menampilkan apa adanya.
       avatar: account.avatar || account.color || null,
       mode: account.mode, email: account.email, limit: account.limit,
+      queueLimit: queueLimitOf(account),
       used: account.used !== undefined ? account.used : account.generateCount,
       disabled: account.disabled, queueSelected: account.queueSelected,
       queueUsed: account.queueUsed, queueExhausted: account.queueExhausted,
@@ -381,11 +383,14 @@ function planRestore(payload, existingAccounts) {
       mode: cleanMode(profile.mode),
       email: cleanEmail(profile.email),
       limit: cleanLimit(profile.limit),
+      queueLimit: cleanQueueLimit(profile.queueLimit, profile.mode),
       used: cleanCount(profile.used !== undefined ? profile.used : profile.quota),
       disabled: profile.disabled === true,
       queueSelected: profile.queueSelected !== false,
-      queueUsed: cleanCount(profile.queueUsed),
-      queueExhausted: profile.queueExhausted === true,
+      queueUsed: Math.min(cleanQueueLimit(profile.queueLimit, profile.mode),
+        cleanCount(profile.queueUsed)),
+      queueExhausted: cleanCount(profile.queueUsed) >=
+        cleanQueueLimit(profile.queueLimit, profile.mode),
       pro: profile.pro === true,
       creditResetAt: cleanReset(profile.creditResetAt || profile.quotaReset)
     };

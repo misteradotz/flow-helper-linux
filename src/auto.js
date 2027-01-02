@@ -1,14 +1,17 @@
 'use strict';
-// Logika Antrean Otomatis Flow Helper (Desktop v1.0.15), murni tanpa
-// Electron supaya bisa diuji node --test. Aturan tetap: maks 2 sukses per
-// akun per jalan, jeda 10 detik hanya bila scene berikutnya memakai akun
-// yang sama (pindah akun tanpa jeda), download otomatis hanya SEKALI dan
-// hanya bila probe-nya jelas (video baru + tepat satu tombol download).
+// Logika Antrean Otomatis Flow Helper (desktop terbaru), murni tanpa
+// Electron supaya bisa diuji node --test. Aturan: batas scene per akun
+// bisa diatur (bawaan Flow 2/Gemini 5), jeda antar-generate 3 detik,
+// akun menyelesaikan jatahnya dulu sebelum pindah, download otomatis
+// hanya SEKALI lewat langkah yang terbaca (Flow titik tiga -> Download
+// -> 720p -> Ukuran asli; Gemini tombol Download video), langkah tidak
+// terbaca berhenti aman menyebut langkah dan menunggu unduh manual.
+// Kartu aktivitas tidak biasa: berhenti total, tanpa retry otomatis.
 const { accountCapacity } = require('./accounts');
-const { readyAccounts } = require('./queue');
+const { chooseQueueAccount } = require('./queue');
 
-const MAX_SUCCESS_PER_ACCOUNT = 2;
-const DELAY_SECONDS = 10;
+const MAX_SUCCESS_PER_ACCOUNT = 2; // bawaan Flow; lihat queueLimitOf
+const DELAY_SECONDS = 3;
 const DELAY_MS = DELAY_SECONDS * 1000;
 const READY_TIMEOUT_MS = 10000; // periksa halaman siap maks 10 detik/scene
 const PRECHECK_MS = 3000; // pracek sebelum scene
@@ -37,6 +40,12 @@ const LOGIN_PATTERNS = [
   /choose an account/i,
   /pilih akun/i
 ];
+const FAILED_CARD_PATTERNS = [
+  /aktivitas yang tidak biasa/i,
+  /unusual activity/i,
+  /ekstensi browser yang mengubah halaman/i,
+  /browser extension.*(modif|chang).*page/i
+];
 const CAPTCHA_PATTERNS = [
   /captcha/i,
   /verify (that )?you are human/i,
@@ -47,11 +56,13 @@ const CAPTCHA_PATTERNS = [
   /lalu lintas tidak biasa/i
 ];
 
-// Keadaan halaman dari URL + teks terlihat. Captcha/login mengalahkan
-// kredit karena keduanya butuh tangan pengguna dan antrean berhenti.
+// Keadaan halaman dari URL + teks terlihat. Kartu aktivitas tidak
+// biasa dideteksi tersendiri (berhenti total + pilihan Refresh/Coba
+// lagi/Skip). Captcha/login mengalahkan kredit.
 function detectPageState(input) {
   const url = String((input && input.url) || '');
   const text = String((input && input.text) || '');
+  if (FAILED_CARD_PATTERNS.some(re => re.test(text))) return 'failed-card';
   if (/accounts\.google\.com/i.test(url)) return 'login';
   if (CAPTCHA_PATTERNS.some(re => re.test(text))) return 'captcha';
   if (LOGIN_PATTERNS.some(re => re.test(text))) return 'login';
@@ -74,14 +85,16 @@ function chooseCandidate(candidates, threshold) {
   return { ok: true, reason: '', candidate: scored[0] };
 }
 
-// Akun berikutnya untuk scene: akun siap pertama menurut urutan sidebar
-// (akun yang sama dipakai sampai jatahnya habis, lalu pindah tanpa jeda).
-function chooseNextAccount(accounts, openTabIds) {
-  return readyAccounts(accounts, openTabIds)[0] || null;
+// Akun berikutnya untuk scene: sticky menyelesaikan jatah akun yang
+// sedang jalan dulu, akun ter-skip dilewati, cadangan tengah antrean
+// langsung ikut dihitung.
+function chooseNextAccount(accounts, openTabIds, stickyId, skippedIds) {
+  return chooseQueueAccount(accounts, stickyId || null, skippedIds || [], openTabIds);
 }
-function delayBeforeScene(lastAccountId, nextAccountId) {
-  return lastAccountId && nextAccountId && lastAccountId === nextAccountId
-    ? DELAY_MS : 0;
+// Jeda antar-generate 3 detik setelah scene tersimpan, selama masih
+// ada scene dan akun siap berikutnya (akun sama maupun pindah akun).
+function delayBeforeScene(hasMoreScenes, hasReadyAccount) {
+  return hasMoreScenes && hasReadyAccount ? DELAY_MS : 0;
 }
 
 // Nama file hasil: awalan + nomor scene + ekstensi asli, karakter
@@ -141,7 +154,7 @@ function clearDownloadCandidate(beforeKeys, afterCandidates, beforeMediaKeys, af
 }
 
 // Keadaan mesin antrean + daftar scene runtime untuk panel/status bar.
-const AUTO_PHASES = ['idle', 'running', 'paused', 'stopped', 'done', 'error'];
+const AUTO_PHASES = ['idle', 'running', 'paused', 'awaiting', 'stopped', 'done', 'error'];
 function createAutoState() {
   return {
     phase: 'idle',
@@ -149,6 +162,9 @@ function createAutoState() {
     currentIndex: -1,
     currentAccountId: null,
     currentAccountName: '',
+    currentTabId: null,
+    awaiting: null, // {kind:'failed-card'|'capacity'|'tab', accountId, accountName, refreshed}
+    capacity: 0,
     savedCount: 0,
     message: 'Antrean otomatis belum jalan.',
     detail: ''
@@ -159,8 +175,8 @@ function autoProgressText(state) {
   if (!total) return '';
   const current = Math.min(total, Math.max(1, (state.currentIndex || 0) + 1));
   const phaseLabel = {
-    running: 'Berjalan', paused: 'Dijeda', stopped: 'Dihentikan',
-    done: 'Selesai', error: 'Berhenti'
+    running: 'Berjalan', paused: 'Dijeda', awaiting: 'Berhenti total',
+    stopped: 'Dihentikan', done: 'Selesai', error: 'Berhenti aman'
   }[state.phase] || 'Siap';
   return 'Scene ' + current + '/' + total + ' • ' + phaseLabel +
     (state.currentAccountName ? ' • ' + state.currentAccountName : '');
@@ -174,7 +190,7 @@ function savedPercent(state) {
 module.exports = {
   MAX_SUCCESS_PER_ACCOUNT, DELAY_SECONDS, DELAY_MS,
   READY_TIMEOUT_MS, PRECHECK_MS, GENERATE_TIMEOUT_MS, POLL_MS,
-  DOWNLOAD_MANUAL_AFTER_MS, SCORE_THRESHOLD,
+  DOWNLOAD_MANUAL_AFTER_MS, SCORE_THRESHOLD, FAILED_CARD_PATTERNS,
   detectPageState, chooseCandidate, chooseNextAccount, delayBeforeScene,
   sanitizeFilePart, resultFileName, uniqueFileName, normalizeExt,
   clearDownloadCandidate, AUTO_PHASES, createAutoState,
